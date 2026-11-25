@@ -15,7 +15,6 @@ instruction set. It has three stages (proposal Fig. 1, `workspace/proposal.tex`)
 |---|---|---|---|
 | Scrambler | Exists | `src/harness/scrambler/` | `scramble`, `scramble-batch`, `unscramble`, `sleigh-disasm` |
 | Operator tools | Exists | `src/harness/scrambler/tools.py` | `call_tool("scramble_binary", ...)` |
-| Initial-pass decode survey | Exists | `src/accelerated_dragon/initial_pass/` | `initial-pass` |
 | SLEIGH equivalence check | Exists (test only) | `tests/harness/scrambler/test_scrambler_ghidra.py` | `pytest` |
 | Blind agent tools | Planned | `src/harness/agent/tools.py` | |
 | Responses API agent loop | Planned | `src/harness/agent/loop.py` | |
@@ -24,8 +23,7 @@ instruction set. It has three stages (proposal Fig. 1, `workspace/proposal.tex`)
 | Container sandbox | Planned | Podman/Docker profiles | |
 
 The scrambler, its CLIs and the operator tools are documented in the
-[scrambler README](scrambler/README.md). The initial-pass survey is documented in
-the [root README](../../README.md#initial-pass-decode-survey).
+[scrambler README](scrambler/README.md).
 
 Planned build order: agent tools (`read_words`, `submit_sleigh`, `disassemble`
 first), evaluator CLI, agent loop, container runner, then the Hydra heads.

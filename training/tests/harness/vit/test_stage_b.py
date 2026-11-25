@@ -39,7 +39,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-synthetic_record = _load("vit_test_stage0_records", HERE / "test_stage0.py").synthetic_record
+synthetic_record = _load("vit_test_records", HERE / "test_accumulation.py").synthetic_record
 
 
 def _script():

@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Train the ViT encoder: Stage 0 (overfit one fixed batch), Stage A (masked patch modeling) and
-Stage B (supervised fine-tuning).
-
-Stage 0 (training.md "Stages"; architecture.md "Tests before training"): draw one fixed batch
-from the ``train`` split and train on it for ``--steps`` steps with the Stage B loss total, all
-parameters trainable, dropout 0, AdamW at the Stage B peak rate 3e-4. The batch is stratified by
-level with the Stage B curriculum's final mix (10/20/20/25/25%), counts by largest remainder, at
-least one window per level when the batch has 5 or more windows; windows within a level are drawn
-without replacement with ``--seed``.
-
-Warmup: the Stage B warmup (500 steps) would be the whole run, so Stage 0 defaults to 50 steps
-(10% of the run), then cosine to 10% of the peak at the last step (``--warmup``).
-
-Logs every ``--log-every`` steps (each loss term, total, learning rate, gradient norm, seconds
-per step) to stdout and as JSON lines to ``--log``. At the end it evaluates the batch once more
-without gradients and prints, per term, the first and last value, the floor for this batch, and
-whether the term reached it: L_type, L_start, L_len have floor 0; L_SupCon's floor is about the
-mean log |P(i)| over anchors; L_group's is the 0.001 mean |mu_f| regularizer at its minimum
-(pull and push printed separately). See ``harness.vit.train`` for the bounds.
+"""Train the ViT encoder: Stage A (masked patch modeling) and Stage B (supervised fine-tuning).
 
 On a ROCm device, PyTorch's fused attention needs TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 in
 the environment before torch starts; without it the attention scores are materialized. The
@@ -53,19 +35,16 @@ Muon) and both are logged ("lr", "lr_muon"). The gradient clip stays one global 
 checkpoint records "optimizer_kind" and the Muon settings, and a resume must pass the same
 ones; a checkpoint without "optimizer_kind" is an AdamW checkpoint.
 
-Speed (both stages): ``--attention flex --compile`` runs the encoder blocks as a hand-written
-pre-norm block with a compiled flex_attention and compiles the embedding and blocks
-(``harness.vit.model``); about 1.7x faster per step than the default on the RX 7800 XT. Neither
+Speed (both stages): ``--attention sdpa --compile`` runs the encoder blocks as a hand-written
+pre-norm block with scaled_dot_product_attention and compiles the embedding and blocks
+(``harness.vit.model``). Neither
 flag changes the parameters, the state dict or the mathematics (results differ by float
 rounding only), so they are recorded in the start and resume records but a resume may change
 them. ``--compile`` applies to training steps only; evaluation runs uncompiled (see
-``ViTEncoder.compile_encoder``). With ``--attention flex`` the monitor evaluation pads its last
-batch to ``--eval-batch`` windows, so flex_attention compiles one evaluation shape. flex needs
-bf16 on the GPU, and ``--attention flex --compile`` needs a GPU.
+``ViTEncoder.compile_encoder``).
 
 Stage B (training.md "Stage B", "Optimizer settings", "Monitoring"; model.md "Decisions"):
-``L_type + L_group + L_start + L_len + 0.5 L_SupCon`` with the cut-instruction rule, exactly as
-Stage 0 computes it, on the ``train`` split. Starts from ``--encoder`` (a Stage A
+``L_type + L_group + L_start + L_len + 0.5 L_SupCon`` with the cut-instruction rule, on the ``train`` split. Starts from ``--encoder`` (a Stage A
 ``encoder.pt``: embedding and encoder weights) with fresh heads and a fresh optimizer; without
 ``--encoder`` from random init (the no-pretraining baseline B2); the log says which. All
 labels are read from a compact, memory-mapped cache (``harness.vit.data.open_compact_split``,
@@ -96,8 +75,7 @@ inference. Accumulation: ``L_type`` and ``L_start`` are exact; ``L_len``, ``L_gr
 
 The dataset directory is ``--data`` or ``$AD_TRAIN_DATA``.
 
-Exit status, Stage 0: 0 when every term reached its floor, 1 when one did not. Stages A and B:
-0 when the run finished (or reached ``--stop-at``), 1 when the loss or gradient norm became
+Exit status: 0 when the run finished (or reached ``--stop-at``), 1 when the loss or gradient norm became
 non-finite, 3 when stopped by a signal. All: 2 on bad arguments or inputs.
 """
 from __future__ import annotations
@@ -128,14 +106,13 @@ from harness.vit.train import (
     FINAL_LR_RATIO, MUON_LR, MUON_LR_ADJUST, MUON_MOMENTUM, MUON_QKV, MUON_WEIGHT_DECAY, OPTIMIZERS,
     PRECISIONS, SCHEDULES,
     EXACT_THRESHOLDS, STAGE_A_LR, STAGE_A_STEPS, STAGE_A_WARMUP, STAGE_B_LR, STAGE_B_WARMUP, TERMS, StageBMonitor,
-    batch_to, build_monitor, checkpoint_path, encoder_state, evaluate_stage_a, evaluate_stage_b,
+    batch_to, build_monitor, checkpoint_path, encoder_state, evaluate_stage_a,
     evaluate_stage_b_monitor, list_checkpoints, load_encoder_weights, lr_at, make_optimizer,
     model_from_config, prune_checkpoints, save_atomic, stage_a_mask, stage_a_train_step,
-    stage_b_train_step, train_step,
+    stage_b_train_step,
 )
 
 AOTRITON_ENV = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
-STAGE_B_PEAK_LR = 3e-4
 LOGGED = ("type", "group", "start", "len", "supcon", "total")
 MUON_ARGS = ("muon_lr", "muon_momentum", "muon_wd", "muon_lr_adjust", "muon_qkv")
 
@@ -240,19 +217,19 @@ def _normalized_shares(text: str) -> tuple[float, ...]:
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="train_encoder.py", description=__doc__.split("\n\n")[0])
-    p.add_argument("--stage", required=True, choices=("0", "A", "B"))
+    p.add_argument("--stage", required=True, choices=("A", "B"))
     p.add_argument("--data", action="append", metavar="DIR[,DIR...]",
                    help=f"dataset directory (default ${DATA_ENV}); Stage B takes several (repeat the "
                         "option or give a comma list): train and seen are their per-level union")
     p.add_argument("--shards", type=int, nargs="+", metavar="N",
                    help="load only these train shard numbers (default: all)")
     p.add_argument("--batch", type=int, default=64,
-                   help="windows per optimizer step (Stage 0: in the fixed batch)")
+                   help="windows per optimizer step")
     p.add_argument("--accum", type=int, default=1,
                    help="split the batch into this many micro-batches and average their gradients")
-    p.add_argument("--steps", type=int, help="optimizer steps (default: Stage 0 500, Stage A 20000)")
-    p.add_argument("--lr", type=float, help="peak learning rate (default: Stage 0 3e-4, Stage A 5e-4)")
-    p.add_argument("--warmup", type=int, help="linear warmup steps (default: Stage 0 50, Stage A 1000)")
+    p.add_argument("--steps", type=int, help="optimizer steps (default: Stage A 20000)")
+    p.add_argument("--lr", type=float, help="peak learning rate (default: Stage A 5e-4)")
+    p.add_argument("--warmup", type=int, help="linear warmup steps (default: Stage A 1000)")
     p.add_argument("--schedule", choices=SCHEDULES, default="cosine",
                    help="cosine: warmup then a half cosine to 10%% of the peak at the last step "
                         "(default); wsd: warmup, flat at the peak, then a half cosine to 10%% of the "
@@ -271,10 +248,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                    help="seeds the model init and the batch draws (Stage A: also the masks)")
     p.add_argument("--log", type=Path, metavar="FILE",
                    help="JSON-lines log (Stage A default: OUT/log.jsonl, appended)")
-    p.add_argument("--log-every", type=int, help="default: Stage 0 25, Stage A 100")
-    p.add_argument("--tol", type=float, default=0.02,
-                   help="Stage 0: a term has reached its floor when last - floor <= this")
-    o = p.add_argument_group("optimizer (Stage 0 and Stage A)")
+    p.add_argument("--log-every", type=int, help="default: 100")
+    o = p.add_argument_group("optimizer")
     o.add_argument("--optimizer", choices=OPTIMIZERS, default="adamw",
                    help="adamw (the docs' setting), or muon: Muon on the encoder blocks' attention "
                         "and MLP matrices, AdamW (at --lr) on everything else (default adamw)")
@@ -293,9 +268,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     s = p.add_argument_group("speed (every stage; neither changes the model, its checkpoints or "
                              "the mathematics, so a resume may use other values than its run)")
     s.add_argument("--attention", choices=ATTENTION, default="mha",
-                   help="mha: nn.TransformerEncoder's own forward; sdpa / flex: a hand-written "
+                   help="mha: nn.TransformerEncoder's own forward; sdpa: a hand-written "
                         "pre-norm block over the same parameters with scaled_dot_product_attention "
-                        "/ compiled flex_attention (default mha)")
+                        "(default mha)")
     s.add_argument("--compile", action="store_true",
                    help="torch.compile the embedding and encoder blocks (dynamic=False) for "
                         "training steps; evaluation stays uncompiled")
@@ -367,8 +342,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                    help="processes that score evaluation batches (field decoding and metrics) "
                         "while the GPU runs the next ones; 0 scores in the main process (default 8)")
     args = p.parse_args(argv)
-    defaults = {"0": (500, STAGE_B_PEAK_LR, 50, 25),
-                "A": (STAGE_A_STEPS, STAGE_A_LR, STAGE_A_WARMUP, 100),
+    defaults = {"A": (STAGE_A_STEPS, STAGE_A_LR, STAGE_A_WARMUP, 100),
                 "B": (STAGE_B_STEPS, STAGE_B_LR, STAGE_B_WARMUP, 100)}[args.stage]
     for name, value in zip(("steps", "lr", "warmup", "log_every"), defaults):
         if getattr(args, name) is None:
@@ -380,12 +354,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                  if getattr(args, n) is not None]
         if given:
             raise UsageError(f"--{given[0].replace('_', '-')} is a Stage B option")
-    if args.stage == "0":
-        given = [n for n in ("shares", "curriculum") if getattr(args, n) is not None]
-        if given:
-            raise UsageError(f"--{given[0]} is a Stage A / Stage B option (Stage 0 uses a fixed "
-                             "batch with the final curriculum mix)")
-    elif args.encoder is not None and not args.encoder.is_file():
+    if args.encoder is not None and not args.encoder.is_file():
         raise UsageError(f"--encoder: {args.encoder} not found")
     elif args.init_model is not None and (args.encoder is not None or not args.init_model.is_file()):
         raise UsageError("--init-model: file not found, or given together with --encoder")
@@ -450,12 +419,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         raise UsageError(f"--device: {exc}") from None
     if args.device.type == "cuda" and not torch.cuda.is_available():
         raise UsageError("--device cuda but no GPU is visible to torch")
-    if args.attention == "flex" and args.compile and args.device.type != "cuda":
-        raise UsageError("--attention flex --compile needs a GPU (the compiled flex_attention "
-                         "backward fails on the CPU in this torch)")
-    if args.attention == "flex" and args.precision == "fp32" and args.device.type == "cuda":
-        raise UsageError("--attention flex needs --precision bf16 on the GPU (the compiled "
-                         "flex_attention backward fails to build in float32 with this triton)")
     names = [x.strip() for item in (args.data or []) for x in item.split(",") if x.strip()]
     if len(names) > 1 and args.stage != "B":
         raise UsageError("several --data datasets are a Stage B option")
@@ -476,37 +439,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
-def level_counts(batch: int, shares: Sequence[float]) -> list[int]:
-    """Windows per level: largest remainder of shares * batch; every positive share gets >= 1
-    when the batch is at least the number of such levels (taken from the largest count)."""
-    p = np.asarray(shares, dtype=np.float64)
-    p = p / p.sum()
-    exact = p * batch
-    counts = np.floor(exact).astype(int)
-    for k in np.argsort(-(exact - counts), kind="stable")[: batch - counts.sum()]:
-        counts[k] += 1
-    positive = np.flatnonzero(p > 0)
-    if batch >= len(positive):
-        for k in positive:
-            if counts[k] == 0:
-                counts[np.argmax(counts)] -= 1
-                counts[k] = 1
-    return counts.tolist()
-
-
-def fixed_batch_indices(levels: np.ndarray, batch: int, shares: Sequence[float], seed: int) -> np.ndarray:
-    """Stratified draw: ``level_counts`` windows of each level, without replacement, sorted."""
-    rng = np.random.default_rng([seed, 0x5747])
-    out = []
-    for k, n in enumerate(level_counts(batch, shares)):
-        pool = np.flatnonzero(levels == k)
-        if n > len(pool):
-            raise UsageError(f"level L{k} needs {n} windows, the split has {len(pool)}")
-        if n:
-            out.append(rng.choice(pool, size=n, replace=False))
-    return np.sort(np.concatenate(out))
-
-
 def describe_device(device: torch.device) -> str:
     if device.type != "cuda":
         return f"device {device}, {torch.get_num_threads()} CPU threads"
@@ -518,107 +450,6 @@ def describe_device(device: torch.device) -> str:
                  f"; ROCm {torch.version.hip}; {AOTRITON_ENV} is NOT set, so attention materializes "
                  "the score matrix")
     return text
-
-
-def verdict(series: list[float], floor: float, tol: float) -> str:
-    """Reached, or not reached and whether it is still falling over the last fifth of the run."""
-    gap = series[-1] - floor
-    if gap <= tol:
-        return "reached"
-    back = series[-max(2, len(series) // 5)]
-    falling = back - series[-1] > 0.1 * max(back - floor, 1e-12)
-    return "NOT reached, still falling" if falling else "NOT reached, stalled"
-
-
-def run_stage0(args: argparse.Namespace) -> int:
-    torch.set_num_threads(args.threads)
-    shares = STAGE_B_CURRICULUM[-1][2]
-    t0 = time.perf_counter()
-    try:
-        windows = load_split(args.data, "train", args.shards)
-    except ValueError as exc:
-        raise UsageError(str(exc)) from None
-    ix = fixed_batch_indices(windows.level.astype(np.int64), args.batch, shares, args.seed)
-    levels = np.bincount(windows.level[ix].astype(np.int64), minlength=LEVELS).tolist()
-    batch_cpu = windows.batch(ix)
-    sources = windows.source[ix].tolist()
-    del windows
-    print(f"train split loaded and batch drawn in {time.perf_counter() - t0:.1f} s; "
-          f"{args.batch} windows, per level " + ", ".join(f"L{k} {n}" for k, n in enumerate(levels)))
-    print(f"windows (index in train): {sources}")
-
-    torch.manual_seed(args.seed)
-    model = ViTEncoder(ViTConfig(dropout=0.0, masked_patch_head=False)).to(args.device)
-    model.train()
-    set_speed(model, args)
-    optimizer = build_optimizer(model, args)
-    batch = batch_to(batch_cpu, args.device)
-    n_params = sum(p.numel() for p in model.parameters())
-    print(f"{describe_device(args.device)}; precision {args.precision}; {n_params:,} parameters")
-    print(f"steps {args.steps}, batch {args.batch} = {args.accum} x {args.batch // args.accum}, "
-          f"peak lr {args.lr:g}, {describe_schedule(args)}")
-    if args.optimizer != "adamw":
-        print(f"optimizer: {describe_optimizer(args)}")
-    if args.attention != "mha" or args.compile:
-        print(describe_speed(args))
-
-    log_file = open(args.log, "w") if args.log else None
-    history: dict[str, list[float]] = {k: [] for k in LOGGED}
-    t_run = time.perf_counter()
-    t_interval, steps_in_interval = time.perf_counter(), 0
-    try:
-        for step in range(args.steps):
-            lr = step_lr(args, step)
-            res = train_step(model, optimizer, batch, lr=lr, accum=args.accum, precision=args.precision)
-            steps_in_interval += 1
-            for k in LOGGED:
-                history[k].append(res[k])
-            if step == 0 or (step + 1) % args.log_every == 0 or step + 1 == args.steps:
-                now = time.perf_counter()
-                sps = (now - t_interval) / steps_in_interval
-                t_interval, steps_in_interval = now, 0
-                rec = {"step": step + 1, **{k: res[k] for k in LOGGED}, "lr": res["lr"],
-                       "grad_norm": res["grad_norm"], "skipped": res["skipped"], "sec_per_step": sps}
-                muon_lr = ""
-                if "lr_muon" in res:
-                    rec["lr_muon"] = res["lr_muon"]
-                    muon_lr = f"  lr_muon {res['lr_muon']:.2e}"
-                print(f"step {step + 1:5d}  " + "  ".join(f"{k} {res[k]:.4f}" for k in LOGGED)
-                      + f"  lr {res['lr']:.2e}{muon_lr}  gnorm {res['grad_norm']:.3f}  {sps:.2f} s/step"
-                      + ("  SKIPPED (non-finite grad)" if res["skipped"] else ""), flush=True)
-                if log_file:
-                    log_file.write(json.dumps(rec) + "\n")
-                    log_file.flush()
-        train_s = time.perf_counter() - t_run
-        final = evaluate_stage_b(model, batch, accum=args.accum, precision=args.precision)
-        if log_file:
-            log_file.write(json.dumps({"final": final, "train_seconds": train_s,
-                                       "sec_per_step": train_s / args.steps}) + "\n")
-    finally:
-        if log_file:
-            log_file.close()
-
-    floors = {"type": 0.0, "start": 0.0, "len": 0.0,
-              "group": final["group_floor"], "supcon": final["supcon_floor"]}
-    floors["total"] = sum(floors[k] for k in ("type", "group", "start", "len")) + 0.5 * floors["supcon"]
-    print(f"\ntrained {args.steps} steps in {train_s:.0f} s ({train_s / args.steps:.2f} s/step)")
-    print("term     first      last       after      floor      gap        verdict")
-    ok = True
-    for k in LOGGED:
-        series = history[k] + [final[k]]
-        v = verdict(series, floors[k], args.tol)
-        ok &= v == "reached"
-        print(f"{k:7s}  {history[k][0]:9.4f}  {history[k][-1]:9.4f}  {final[k]:9.4f}  "
-              f"{floors[k]:9.4f}  {final[k] - floors[k]:9.4f}  {v}")
-    print("  first/last: training loss at steps 1 and %d; after: re-evaluated after the last update"
-          % args.steps)
-    print(f"L_group parts after training: pull {final['group_pull']:.5f}, push {final['group_push']:.5f}, "
-          f"reg {final['group_reg']:.5f} (reg floor between {final['group_floor_lower']:.5f} "
-          f"and {final['group_floor']:.5f})")
-    print(f"L_SupCon floor: between {final['supcon_floor_lower']:.5f} (lower bound, negatives at -1) "
-          f"and {final['supcon_floor']:.5f} (attained by a class simplex)")
-    print("all terms reached their floor" if ok else "NOT every term reached its floor")
-    return 0 if ok else 1
 
 
 # --------------------------------------------------------------------------- Stage A
@@ -634,6 +465,7 @@ RESUME_FIXED = ("seed", "batch", "steps", "lr", "warmup", "shards", "monitor_spl
 # Values of RESUME_FIXED keys in checkpoints written before the key existed.
 RESUME_DEFAULTS = {"sampling": "replace", "schedule": "cosine", "decay_steps": None,
                    "shares": None, "curriculum": None}
+
 
 
 def level_shares(args: argparse.Namespace, step: int) -> tuple[float, ...]:
@@ -863,8 +695,7 @@ def run_stage_a(args: argparse.Namespace, model_overrides: dict[str, Any] | None
         nonlocal best, best_step
         t = time.perf_counter()
         res = evaluate_stage_a(model, monitor, device=device, batch_size=eval_batch,
-                               precision=args.precision,
-                               pad=args.attention == "flex")
+                               precision=args.precision)
         res.update(event="eval", step=step, seconds=time.perf_counter() - t, elapsed=elapsed())
         record(res)
         print(f"eval [{monitor.split}] step {step}: {_eval_line(res)}  ({res['seconds']:.0f} s)",
@@ -1315,7 +1146,7 @@ def run_stage_b(args: argparse.Namespace, model_overrides: dict[str, Any] | None
         for mon in monitors:
             t = time.perf_counter()
             res = evaluate_stage_b_monitor(model, mon, device=device, batch_size=eval_batch,
-                                           precision=args.precision, pad=args.attention == "flex",
+                                           precision=args.precision,
                                            thresholds=args.eval_thresholds,
                                            workers=args.eval_workers)
             res.update(event="eval", step=step, seconds=time.perf_counter() - t, elapsed=elapsed())
@@ -1495,9 +1326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parse_args(argv)
         if args.stage == "A":
             return run_stage_a(args)
-        if args.stage == "B":
-            return run_stage_b(args)
-        return run_stage0(args)
+        return run_stage_b(args)
     except UsageError as exc:
         log(f"error: {exc}")
         return 2

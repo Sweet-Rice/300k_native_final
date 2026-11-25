@@ -24,11 +24,6 @@ dict is the same and a checkpoint from one mode loads in any other.
             (norm1, self_attn.in_proj_weight / in_proj_bias, self_attn.out_proj, norm2, linear1,
             linear2) computing what the layer computes with dropout 0, attention by
             F.scaled_dot_product_attention.
-    "flex"  the same block, attention by flex_attention, compiled with FLEX_KERNEL_OPTIONS on
-            the GPU. On the RX 7800 XT this replaces the AOTriton kernel that sdpa reaches and
-            is the faster path. Training needs bf16 there: in float32 the forward works but
-            the backward kernel fails to build (triton 3.5.1, gfx1101). On the CPU it runs flex_attention's uncompiled reference
-            implementation (for tests), and cannot be compiled for training.
 ``compile_encoder()`` compiles the embedding and encoder blocks (``torch.compile``,
 ``dynamic=False``) for training forward passes; the heads, and forward passes without
 gradients, stay eager (see ``compile_encoder``). The model object, its parameters and its state dict
@@ -41,23 +36,8 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.nn.attention.flex_attention import flex_attention
 
-ATTENTION = ("mha", "sdpa", "flex")
-
-# flex_attention tile sizes on the GPU: forward BLOCK_M / BLOCK_N, backward BLOCK_M1 / BLOCK_N1 /
-# BLOCK_M2 / BLOCK_N2. Taken from torch.compile max-autotune of flex_attention at batch 16 x 4
-# heads x 2048 tokens x 64 dims, bf16, on an RX 7800 XT (gfx1101, ROCm 7.2.4, torch 2.9.1,
-# triton 3.5.1): the best forward and backward choices. At batch 64 (forward + backward of one
-# attention call): these 39.6 ms; forward BLOCK_M=128, BLOCK_N=32 (max-autotune's pick at batch
-# 64, same backward) 38.8 ms; backward 32/64/64/32 48.9 ms; torch's defaults 84.0 ms. The 2%
-# difference is about 1% of a training step, so the batch-16 choice stays.
-FLEX_KERNEL_OPTIONS = {"BLOCK_M": 64, "BLOCK_N": 32, "BLOCK_M1": 16, "BLOCK_N1": 64,
-                       "BLOCK_M2": 64, "BLOCK_N2": 16, "num_warps": 4, "num_stages": 1}
-
-# Uncompiled flex_attention is a reference implementation that materializes the score matrix;
-# the compiled one generates a fused kernel. Compiling is lazy (on first call).
-_flex_attention = torch.compile(flex_attention, dynamic=False)
+ATTENTION = ("mha", "sdpa")
 
 FIELD_TYPE = "field_type"
 GROUPING = "grouping"
@@ -125,22 +105,15 @@ def _mlp(d_in: int, d_hidden: int, d_out: int) -> nn.Sequential:
 def encoder_block(layer: nn.TransformerEncoderLayer, x: torch.Tensor, attention: str) -> torch.Tensor:
     """What ``layer`` (norm_first=True, batch_first=True, dropout 0) computes on x (B x N x d),
     written out over its own parameters, with attention by F.scaled_dot_product_attention
-    ("sdpa") or the compiled flex_attention ("flex")."""
+    ("sdpa")."""
     attn = layer.self_attn
     b, n, d = x.shape
     h = attn.num_heads
     qkv = F.linear(layer.norm1(x), attn.in_proj_weight, attn.in_proj_bias)
     q, k, v = qkv.view(b, n, 3, h, d // h).permute(2, 0, 3, 1, 4)      # each B x h x N x d/h
-    if attention == "sdpa":
-        o = F.scaled_dot_product_attention(q, k, v)
-    elif attention == "flex" and q.is_cuda:
-        o = _flex_attention(q, k, v, kernel_options=FLEX_KERNEL_OPTIONS)
-    elif attention == "flex":
-        # On the CPU the compiled backward fails in torch 2.9.1 (inductor IndexError), so the
-        # reference implementation runs: correct, but it materializes the scores.
-        o = flex_attention(q, k, v)
-    else:
+    if attention != "sdpa":
         raise ValueError(f"attention {attention!r} has no hand-written block")
+    o = F.scaled_dot_product_attention(q, k, v)
     x = x + attn.out_proj(o.transpose(1, 2).reshape(b, n, d))
     return x + layer.linear2(layer.activation(layer.linear1(layer.norm2(x))))
 
@@ -221,7 +194,7 @@ class ViTEncoder(nn.Module):
         matched eager and repeated exactly in every check. So the compiled path always passes
         a mask (all False when none is given, which computes the same). Forward passes without
         gradients (evaluation) stay uncompiled, where the failure was first seen; they are a
-        small part of a run. With attention "flex" compiling needs a GPU."""
+        small part of a run."""
         self._compiled_encode = torch.compile(self._encode, dynamic=False)
 
     def encode(self, bits: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
