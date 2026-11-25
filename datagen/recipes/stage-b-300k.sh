@@ -11,13 +11,15 @@
 #   2,022,400,000 < 2^31-1. Free of eval (64-79), stage-b-fresh (1M-75.3M), stage-a-fresh (200M-281.4M),
 #   stage-b-ext (900M-923.7M), ext40k (1.0e9-1.154e9), ext100k (1.2e9-1.58e9) and 300k-stage-a
 #   (300M-511.2M). Only level-1 parcel-endian rejections occur (~50%/seed): P(slot fails) = 2^-32.
+# Paths ($AD_DATA, $AD_CORPUS, $AD_PYTHON): see env.sh.
 # Usage: [JOBS=16] [PASSES=N] recipes/stage-b-300k.sh [extra builder args, e.g. --plan-only]
-cd "$(dirname "$0")/.." || exit 1
-export AD_FRESH_WINDOW_ONLY=1 AD_SCRAMBLER_BACKEND=native PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src
+source "$(dirname "$0")/../../env.sh"
+cd "$AD_REPO/datagen" || exit 1
+export AD_FRESH_WINDOW_ONLY=1 AD_SCRAMBLER_BACKEND=native PYTHONDONTWRITEBYTECODE=1
 export HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES=
-T=/home/ptran/Projects/training; D=$T/data; C3=$T/corpus3
+D=$AD_DATA; C3=$AD_CORPUS
 OUT=${OUT:-$D/300k-stage-b}
-exec /usr/bin/time -v -o ${TIMEFILE:-$OUT.time} $T/.venv-train/bin/python scripts/build_dataset.py \
+exec /usr/bin/time -v -o ${TIMEFILE:-$OUT.time} "$AD_PYTHON" scripts/build_dataset.py \
   --corpus $C3/images --passes ${PASSES:-40} \
   --heldout-seeds corpus/splits/heldout_seeds.txt \
   --heldout-projects $C3/heldout_projects.txt --heldout-programs 0.2 \
