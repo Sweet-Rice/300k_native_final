@@ -121,11 +121,12 @@ def check_dataset(path: Path, meta: dict[str, Any], ref: dict[str, Any] | None,
 
 
 def open_train_part(path: Path, args: argparse.Namespace) -> Any:
-    """The train split of one dataset as a CompactSplit: ``--cache`` if given (one dataset), else
-    a matching cache under ``--cache-root``/<name> (read-only), else built or reused under
-    runs/cache/<name>."""
+    """The train split of one dataset as a CompactSplit: ``--cache`` for the single --data
+    dataset if given, else a matching cache under ``--cache-root``/<name> (read-only), else built
+    or reused under runs/cache/<name>. (A --data-feed dataset never uses ``--cache``: that cache
+    belongs to --data, and opening another dataset from it is refused.)"""
     progress = lambda m: print(m, flush=True)  # noqa: E731
-    if args.cache is not None:
+    if args.cache is not None and Path(path).resolve() == args.data.resolve():
         return open_compact_split(path, "train", args.cache, args.shards,
                                   workers=args.cache_workers, progress=progress)
     name = Path(path).resolve().name
