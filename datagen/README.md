@@ -9,11 +9,11 @@ Builds the corpus images and the training windows.
   writes labeled windows, one fresh scrambler encoding per scrambled window. Recipes:
   `recipes/stage-b-ext100k.sh` (6.6M windows; `--plan-only` for the plan alone) and
   `recipes/stage-b-300k.sh`. `--verify`/`--verify-only` re-derive every encoding from its seed.
-- `src/harness/scrambler/`: Ronald's reference scrambler (do not edit the `.py` files) and our
-  C++ accelerator in `native/` (`harness.scrambler._native`, selected by
+- `src/datagen/scrambler/`: Ronald's reference scrambler (do not edit the `.py` files) and our
+  C++ accelerator in `native/` (`datagen.scrambler._native`, selected by
   `AD_SCRAMBLER_BACKEND=native`). Every native entry point returns exactly the reference result
   or declines, in which case the Python reference runs.
-- `src/harness/corpus/`: ELF ingest (`elf.py`), per-bit labels (`labels.py`) and window
+- `src/datagen/corpus/`: ELF ingest (`elf.py`), per-bit labels (`labels.py`) and window
   sampling (`windows.py`), shared with `training/`.
 
 Build the extension once: `python setup.py build_ext --inplace`. Run scripts with

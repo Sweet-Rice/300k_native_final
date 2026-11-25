@@ -3,10 +3,10 @@
 ViT encoder training for the scrambled-ISA field decoder.
 
 - `scripts/train_encoder.py`: Stage A (masked patch modeling) and Stage B (supervised fine-tuning).
-- `src/harness/vit/`: data loading (`data.py`), model (`model.py`), losses, Muon, train loop and
-  metrics; `native/metrics_native.cpp` is the C++ eval scorer (`harness.vit._native_metrics`).
+- `src/vit/`: data loading (`data.py`), model (`model.py`), losses, Muon, train loop and
+  metrics; `native/metrics_native.cpp` is the C++ eval scorer (`vit._native_metrics`).
 - Build the scorer once: `python setup.py build_ext --inplace`. Run with `PYTHONPATH=src`
-  (`harness.corpus` is found through `../datagen/src`).
+  (`datagen.corpus` is found through `../datagen/src`).
 - Tests: `PYTHONPATH=src python -m pytest tests`.
 
 ## train_encoder.py
@@ -33,12 +33,12 @@ field type and per level x field type. Checkpoints (`OUT/step-NNNNNNNN.pt`) ever
 `--ckpt-every` steps (2,000), on stop and at the end; the last `--keep` (3) are kept, plus
 `OUT/best.pt` at the lowest monitor loss (the docs' "best by exact-format rate" needs Stage B
 outputs, so Stage A uses the monitor loss). At the end `OUT/encoder.pt` holds the embedding
-and encoder weights only (no heads) for Stage B (`harness.vit.train.load_encoder_weights`).
+and encoder weights only (no heads) for Stage B (`vit.train.load_encoder_weights`).
 SIGINT or SIGTERM finishes the current step, checkpoints and exits 3; `--resume auto`
 continues. All files are written to a temporary name and renamed.
 
 Optimizer (both stages): AdamW by default, as the docs specify. `--optimizer muon` trains the
-encoder blocks' attention and MLP matrices with Muon (`harness.vit.muon`; query, key and value
+encoder blocks' attention and MLP matrices with Muon (`vit.muon`; query, key and value
 orthogonalised separately unless `--muon-qkv stacked`) and everything else with AdamW at
 `--lr`. Both rates follow the same warmup and cosine from their own peaks (`--muon-lr` for
 Muon) and both are logged ("lr", "lr_muon"). The gradient clip stays one global norm. A Muon
@@ -47,7 +47,7 @@ ones; a checkpoint without "optimizer_kind" is an AdamW checkpoint.
 
 Speed (both stages): `--attention sdpa --compile` runs the encoder blocks as a hand-written
 pre-norm block with scaled_dot_product_attention and compiles the embedding and blocks
-(`harness.vit.model`). Neither
+(`vit.model`). Neither
 flag changes the parameters, the state dict or the mathematics (results differ by float
 rounding only), so they are recorded in the start and resume records but a resume may change
 them. `--compile` applies to training steps only; evaluation runs uncompiled (see
@@ -57,7 +57,7 @@ Stage B (training.md "Stage B", "Optimizer settings", "Monitoring"; model.md "De
 `L_type + L_group + L_start + L_len + 0.5 L_SupCon` with the cut-instruction rule, on the `train` split. Starts from `--encoder` (a Stage A
 `encoder.pt`: embedding and encoder weights) with fresh heads and a fresh optimizer; without
 `--encoder` from random init (the no-pretraining baseline B2); the log says which. All
-labels are read from a compact, memory-mapped cache (`harness.vit.data.open_compact_split`,
+labels are read from a compact, memory-mapped cache (`vit.data.open_compact_split`,
 built once under `--cache`, default `runs/cache/<dataset name>`; 12.2 GiB for 1.28M
 windows instead of 37 GB), so RAM holds only what the batches touch. Each step draws
 `--batch` windows by level with the curriculum shares of its step (`curriculum_shares`:
@@ -81,7 +81,7 @@ when there is no `--eval-data`. Checkpoints, `--keep`, `--stop-at`, signals and
 `--resume auto` as Stage A; a resume must keep the trajectory settings plus `--encoder`,
 `--eval-data` and `--eval-splits`. At the end `OUT/model.pt` holds the full weights for
 inference. Accumulation: `L_type` and `L_start` are exact; `L_len`, `L_group` and
-`L_SupCon` average micro-batch means (see `harness.vit.train`).
+`L_SupCon` average micro-batch means (see `vit.train`).
 
 The dataset directory is `--data` or `$AD_TRAIN_DATA`.
 

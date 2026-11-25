@@ -4,7 +4,7 @@
 Input: ``--corpus DIR`` of ``<stem>.bin`` + ``<stem>.ranges.json`` (from build_corpus.py).
 Output: ``OUT/{train,seen}/shard-NNNNN.npz``, ``OUT/encodings.npz`` and ``OUT/dataset.json``
 (every parameter, the split assignment, counts, quotas and coverage). Record arrays and label
-rules are documented in ``harness.corpus.windows`` and ``harness.corpus.labels``.
+rules are documented in ``datagen.corpus.windows`` and ``datagen.corpus.labels``.
 
 Planning: the identity lane (L0, real RV32IMC) plus, per pass, one virtual template per
 scrambler lane (levels 0-4, plain and randomized) holding every image. Virtual templates are
@@ -48,17 +48,17 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from harness.corpus.labels import (
+from datagen.corpus.labels import (
     CLASS_NAMES, FIELD_TYPE_NAMES, PADDING_CLASS, CodeRows, LoadedImage, OffsetMap,
     label_transformed_image, load_identity_image, merge_intervals,
 )
-from harness.corpus.windows import (
+from datagen.corpus.windows import (
     RECORD_FIELDS, Chunk, ShardWriter, WindowSampler, assemble_record, load_shard, verify_record, write_npz,
 )
-from harness.scrambler import analyze_image, build_mapping, language_id, transform_image
-from harness.scrambler import backend as scrambler_backend
-from harness.scrambler.image import CodeMap, load_code_map
-from harness.scrambler.mapping import LANGUAGE_PREFIX
+from datagen.scrambler import analyze_image, build_mapping, language_id, transform_image
+from datagen.scrambler import backend as scrambler_backend
+from datagen.scrambler.image import CodeMap, load_code_map
+from datagen.scrambler.mapping import LANGUAGE_PREFIX
 
 DATASET_FORMAT = "ad-training-windows/1"
 INDEX_FORMAT = "ad-corpus-scrambled/1"
@@ -1511,12 +1511,12 @@ def label_enums() -> dict[str, Any]:
             "reserved -> 0, every bit of a layout's fixed_mask (randomized length/format tags, unused "
             "bits) -> 0, not code -> 4. Type 3 (other variable) is unused: no field kind maps to it."),
         "field_id_notes": (
-            "Index of the field in its source format's canonical field order (harness.scrambler.isa."
+            "Index of the field in its source format's canonical field order (datagen.scrambler.isa."
             "FORMATS); bits of one split field share one id; fixed_mask bits share one id equal to the "
             "number of source fields; -1 for not code. Ids are per instruction."),
         "bit_index": "16 * row + grid bit; row = 2 bytes read little-endian; column c = grid bits 4c+3:4c",
         "instr_class": list(CLASS_NAMES),
-        "instr_class_notes": (f"Index of spec_id in harness.scrambler.isa.INSTRUCTIONS; padding.nop = "
+        "instr_class_notes": (f"Index of spec_id in datagen.scrambler.isa.INSTRUCTIONS; padding.nop = "
                               f"{PADDING_CLASS}; -1 on non-start rows. Ids are the same in every encoding; "
                               "training.md compares them within a window only."),
         "level": {str(i): f"L{i}" for i in range(5)},

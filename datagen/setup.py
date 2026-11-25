@@ -1,4 +1,4 @@
-"""Build hook for the optional C++ scrambler core (harness.scrambler._native).
+"""Build hook for the optional C++ scrambler core (datagen.scrambler._native).
 
 Package metadata lives in pyproject.toml. The extension is optional: without a C++17
 compiler the build prints a warning and the scrambler runs on its pure-Python
@@ -8,12 +8,12 @@ implementation. Build it in place with:
 """
 from setuptools import Extension, setup
 
-NATIVE = "src/harness/scrambler/native"
+NATIVE = "src/datagen/scrambler/native"
 
 setup(
     ext_modules=[
         Extension(
-            "harness.scrambler._native",
+            "datagen.scrambler._native",
             sources=[
                 f"{NATIVE}/module.cpp",
                 f"{NATIVE}/isa.cpp",

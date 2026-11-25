@@ -22,14 +22,14 @@ from typing import Any, Sequence
 import numpy as np
 import torch
 
-from harness.vit.data import (
+from vit.data import (
     DATA_ENV, LEVELS, MONITOR_PER_LEVEL, STAGE_A_KEYS, STAGE_A_SHARES, STAGE_B_CURRICULUM,
     STAGE_B_KEYS, STAGE_B_STEPS, LevelSampler, ShuffleLevelSampler, curriculum_shares, load_split, monitor_windows,
     MultiSplit, open_compact_split, parse_curriculum, resolve_data_dir, table_shares,
 )
-from harness.vit.model import ATTENTION, ViTConfig, ViTEncoder
-from harness.vit.muon import LR_ADJUST
-from harness.vit.train import (
+from vit.model import ATTENTION, ViTConfig, ViTEncoder
+from vit.muon import LR_ADJUST
+from vit.train import (
     FINAL_LR_RATIO, MUON_LR, MUON_LR_ADJUST, MUON_MOMENTUM, MUON_QKV, MUON_WEIGHT_DECAY, OPTIMIZERS,
     PRECISIONS, SCHEDULES,
     EXACT_THRESHOLDS, STAGE_A_LR, STAGE_A_STEPS, STAGE_A_WARMUP, STAGE_B_LR, STAGE_B_WARMUP, TERMS, StageBMonitor,

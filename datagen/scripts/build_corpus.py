@@ -12,7 +12,7 @@ profile links with the GNU toolchain driver and ld, so startup code, libraries, 
 script and map format are the same for all of them. ``gcc-base`` images are named
 ``<stem>[-nolibc]-<isa>-<opt>``; other profiles append ``-<profile>``.
 
-Each image is ingested by ``harness.corpus.elf`` (flat-image layout and code-range
+Each image is ingested by ``datagen.corpus.elf`` (flat-image layout and code-range
 rules are in its docstring). Its code ranges are then validated with the scrambler's
 ``analyze_image`` and cross-checked instruction by instruction against the toolchain's
 ``objdump -d``; a mismatch rejects the image. ``-nolibc`` images (projects with a
@@ -65,12 +65,11 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "src"))
 
-from elftools.elf.elffile import ELFFile  # noqa: E402
-from elftools.elf.sections import SymbolTableSection  # noqa: E402
+from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import SymbolTableSection
 
-from harness.corpus.elf import (  # noqa: E402
+from datagen.corpus.elf import (
     PROJECT,
     TOOLCHAIN,
     ingest_elf,
@@ -79,7 +78,7 @@ from harness.corpus.elf import (  # noqa: E402
     parse_linker_map,
     sidecar,
 )
-from harness.scrambler import analyze_image, load_code_map  # noqa: E402
+from datagen.scrambler import analyze_image, load_code_map
 
 EXPORTER = REPO / "scripts/export_sidecar.py"
 ISAS = {"rv32imc": ["-march=rv32imc", "-mabi=ilp32"], "rv32i": ["-march=rv32i", "-mabi=ilp32"]}
@@ -449,7 +448,7 @@ def source_entries(job: dict) -> list[dict]:
     """``{object, path, sha256, role}`` for every source compiled into the image.
 
     ``object`` is the object file name the link sees, which is also the label
-    ``harness.corpus.elf`` writes into ``regions[].object`` for that file's code.
+    ``datagen.corpus.elf`` writes into ``regions[].object`` for that file's code.
     """
     root = Path(job["root"])
     return [{"object": object_name(rel), "path": rel, "sha256": sha256_file(root / rel), "role": role}
@@ -528,7 +527,7 @@ def build_image(job: dict) -> dict:
 
     # Cross-check against the toolchain disassembler.
     code_map_ranges = result.code_ranges
-    from harness.scrambler.image import CodeMap
+    from datagen.scrambler.image import CodeMap
     analysis = analyze_image(result.data, CodeMap(code_ranges=tuple(code_map_ranges),
                                                   base_address=result.base_address), level=0)
     dump = subprocess.run([objdump, "-d", str(elf)], capture_output=True, text=True, check=True).stdout
