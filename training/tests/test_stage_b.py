@@ -3,7 +3,6 @@ fresh heads), monitor evaluation, and the training script end to end on tiny syn
 (CPU, fp32), including resume and refusals."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import signal
@@ -20,30 +19,23 @@ from vit.data import (
     window_set_from_records,
 )
 from vit.model import ViTConfig, ViTEncoder
+from vit.trainer import cli, config, loop, stage_b
+
+from .test_accumulation import synthetic_record
 from vit.train import (
     StageBMonitor, checkpoint_path, encoder_state, evaluate_stage_b_monitor, list_checkpoints,
     save_atomic,
 )
 
-HERE = Path(__file__).resolve().parent
-SCRIPT = HERE.parents[1] / "scripts" / "train_encoder.py"
 W, K = 64, 2
 ROWS = W // 2
 TINY = {"d": 32, "blocks": 2, "heads": 2}
 
 
-def _load(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-synthetic_record = _load("vit_test_records", HERE / "test_accumulation.py").synthetic_record
 
 
 def _script():
-    return _load("train_encoder_b", SCRIPT)
+    return stage_b
 
 
 def _equal_batches(a: dict[str, torch.Tensor], b: dict[str, torch.Tensor]) -> bool:
@@ -209,7 +201,7 @@ def test_batches_depend_only_on_seed_and_step(dataset, tmp_path):
 # --------------------------------------------------------------------------- model start
 
 def _args(mod, dataset, out, *extra):
-    return mod.parse_args(["--stage", "B", "--data", str(dataset), "--out", str(out),
+    return config.parse_args(["--stage", "B", "--data", str(dataset), "--out", str(out),
                            "--device", "cpu", "--threads", "2", "--precision", "fp32",
                            "--batch", "4", "--monitor-per-level", "2",
                            "--cache", str(Path(out).parent / "cache"), "--cache-workers", "1",
@@ -281,7 +273,7 @@ def test_monitor_evaluation_reports_losses_and_oracle_metrics(dataset, eval_data
 def _run(mod, dataset, out, *extra):
     try:
         return mod.run_stage_b(_args(mod, dataset, out, *extra), model_overrides=TINY)
-    except mod.UsageError:
+    except config.UsageError:
         return 2
 
 
@@ -380,7 +372,7 @@ def test_signal_checkpoints_and_resume_continues(dataset, tmp_path, monkeypatch)
         return real(*a, **kw)
 
     monkeypatch.setattr(mod, "stage_b_train_step", interrupted)
-    assert _run(mod, dataset, tmp_path / "b", *COMMON) == mod.EXIT_STOPPED
+    assert _run(mod, dataset, tmp_path / "b", *COMMON) == loop.EXIT_STOPPED
     assert [s for s, _ in list_checkpoints(tmp_path / "b")] == [4, 5]
     monkeypatch.setattr(mod, "stage_b_train_step", real)
     assert _run(mod, dataset, tmp_path / "b", *COMMON, "--resume", "auto") == 0
@@ -395,23 +387,23 @@ def test_refusals(dataset, eval_dataset, encoder_file, tmp_path, capsys):
     assert _run(mod, dataset, out, *base, "--stop-at", "2") == 0
     for changed in (("--seed", "1"), ("--eval-data", str(eval_dataset)), ("--batch", "8"),
                     ("--steps", "9")):
-        with pytest.raises(mod.UsageError, match=changed[0]):
+        with pytest.raises(config.UsageError, match=changed[0]):
             mod.run_stage_b(_args(mod, dataset, out, *base, *changed, "--resume", "auto"), TINY)
-    with pytest.raises(mod.UsageError, match="--encoder"):
+    with pytest.raises(config.UsageError, match="--encoder"):
         mod.run_stage_b(_args(mod, dataset, out, *COMMON, "--resume", "auto"), TINY)
-    with pytest.raises(mod.UsageError, match="--optimizer adamw"):
+    with pytest.raises(config.UsageError, match="--optimizer adamw"):
         mod.run_stage_b(_args(mod, dataset, out, *base, *MUON, "--resume", "auto"), TINY)
     # A Stage A checkpoint is not a Stage B one.
     a_out = tmp_path / "a"
     save_atomic({"format": "ad-vit-stage-a/1", "step": 1}, checkpoint_path(a_out, 1))
-    with pytest.raises(mod.UsageError, match="not a Stage B checkpoint"):
+    with pytest.raises(config.UsageError, match="not a Stage B checkpoint"):
         mod.run_stage_b(_args(mod, dataset, a_out, *COMMON, "--resume", "auto"), TINY)
     # An encoder of another shape.
-    with pytest.raises(mod.UsageError, match="--encoder"):
+    with pytest.raises(config.UsageError, match="--encoder"):
         mod.run_stage_b(_args(mod, dataset, tmp_path / "c", *base), {"d": 64, "blocks": 2, "heads": 2})
-    assert mod.main(["--stage", "B", "--data", str(dataset), "--encoder", str(tmp_path / "nope.pt")]) == 2
-    assert mod.main(["--stage", "A", "--data", str(dataset), "--encoder", str(encoder_file)]) == 2
-    assert mod.main(["--stage", "B", "--data", str(dataset), "--eval-data", str(tmp_path)]) == 2
+    assert cli.main(["--stage", "B", "--data", str(dataset), "--encoder", str(tmp_path / "nope.pt")]) == 2
+    assert cli.main(["--stage", "A", "--data", str(dataset), "--encoder", str(encoder_file)]) == 2
+    assert cli.main(["--stage", "B", "--data", str(dataset), "--eval-data", str(tmp_path)]) == 2
     err = capsys.readouterr().err
     assert "not found" in err and "Stage B option" in err and "dataset.json" in err
     assert _run(mod, dataset, out, *base, "--resume", "auto") == 0

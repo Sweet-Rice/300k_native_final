@@ -2,7 +2,6 @@
 checkpoints, and the training script end to end on a tiny synthetic dataset (CPU, fp32)."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import os
@@ -21,6 +20,7 @@ from vit.data import (
 )
 from vit.losses import stage_a_loss
 from vit.model import STAGE_A_HEADS, ViTConfig, ViTEncoder
+from vit.trainer import checkpoint, cli, config, loop, stage_a
 from vit.train import (
     STAGE_A_LR, STAGE_A_STEPS, STAGE_A_WARMUP, build_monitor, checkpoint_path, encoder_state,
     evaluate_stage_a, list_checkpoints, load_encoder_weights, lr_at, prune_checkpoints, save_atomic,
@@ -30,14 +30,10 @@ from vit.train import (
 W, K = 64, 2                      # 64-byte windows: 32 rows
 ROWS = W // 2
 TINY = {"d": 32, "blocks": 2, "heads": 2}
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "train_encoder.py"
 
 
 def _script():
-    spec = importlib.util.spec_from_file_location("train_encoder_a", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return stage_a
 
 
 def _record(i: int, level: int) -> dict[str, np.ndarray]:
@@ -235,7 +231,7 @@ def test_encoder_weights_round_trip(tmp_path):
 # --------------------------------------------------------------------------- the script
 
 def _args(mod, dataset, out, *extra):
-    return mod.parse_args(["--stage", "A", "--data", str(dataset), "--out", str(out),
+    return config.parse_args(["--stage", "A", "--data", str(dataset), "--out", str(out),
                            "--device", "cpu", "--threads", "2", "--precision", "fp32",
                            "--batch", "4", "--monitor-per-level", "2", *extra])
 
@@ -243,7 +239,7 @@ def _args(mod, dataset, out, *extra):
 def _run(mod, dataset, out, *extra):
     try:
         return mod.run_stage_a(_args(mod, dataset, out, *extra), model_overrides=TINY)
-    except mod.UsageError:
+    except config.UsageError:
         return 2
 
 
@@ -317,7 +313,7 @@ def test_signal_checkpoints_and_resume_continues(dataset, tmp_path, monkeypatch)
 
     monkeypatch.setattr(mod, "stage_a_train_step", interrupted)
     handler = signal.getsignal(signal.SIGTERM)
-    assert _run(mod, dataset, tmp_path / "b", *COMMON) == mod.EXIT_STOPPED
+    assert _run(mod, dataset, tmp_path / "b", *COMMON) == loop.EXIT_STOPPED
     assert signal.getsignal(signal.SIGTERM) == handler          # handlers restored
     assert [s for s, _ in list_checkpoints(tmp_path / "b")] == [4, 5]
     assert any(r["event"] == "stop" and r["step"] == 5 for r in _log(tmp_path / "b"))
@@ -333,12 +329,12 @@ def test_nonfinite_loss_stops_the_run(dataset, tmp_path, monkeypatch):
 
     def poisoned(*a, **kw):
         res = real(*a, **kw)
-        if kw["lr"] == mod.lr_at(2, 2e-3, 2, 8):
+        if kw["lr"] == lr_at(2, 2e-3, 2, 8):
             res["loss"] = res["loss"] * float("nan")
         return res
 
     monkeypatch.setattr(mod, "stage_a_train_step", poisoned)
-    assert _run(mod, dataset, tmp_path / "a", *COMMON) == mod.EXIT_NONFINITE
+    assert _run(mod, dataset, tmp_path / "a", *COMMON) == loop.EXIT_NONFINITE
     err = [r for r in _log(tmp_path / "a") if r["event"] == "error"]
     assert err and err[0]["first_bad_step"] == 3
     assert list_checkpoints(tmp_path / "a") == []
@@ -397,18 +393,18 @@ def test_resume_refuses_an_optimizer_mismatch(dataset, tmp_path, capsys):
     adam, muon = tmp_path / "adam", tmp_path / "muon"
     assert _run(mod, dataset, adam, *COMMON, "--stop-at", "3") == 0
     assert _run(mod, dataset, muon, *COMMON, *MUON, "--stop-at", "3") == 0
-    with pytest.raises(mod.UsageError, match="--optimizer adamw"):
+    with pytest.raises(config.UsageError, match="--optimizer adamw"):
         mod.run_stage_a(_args(mod, dataset, adam, *COMMON, *MUON, "--resume", "auto"), TINY)
-    with pytest.raises(mod.UsageError, match="--optimizer muon"):
+    with pytest.raises(config.UsageError, match="--optimizer muon"):
         mod.run_stage_a(_args(mod, dataset, muon, *COMMON, "--resume", "auto"), TINY)
     for changed in (("--muon-lr", "0.01"), ("--muon-qkv", "stacked"), ("--muon-wd", "0"),
                     ("--muon-momentum", "0.9"), ("--muon-lr-adjust", "match_rms_adamw")):
-        with pytest.raises(mod.UsageError, match=changed[0]):
+        with pytest.raises(config.UsageError, match=changed[0]):
             mod.run_stage_a(_args(mod, dataset, muon, *COMMON, *MUON, *changed, "--resume", "auto"),
                             TINY)
     assert _run(mod, dataset, muon, *COMMON, *MUON, "--resume", "auto") == 0
     # Muon flags without --optimizer muon are an error.
-    assert mod.main(["--stage", "A", "--data", str(dataset), "--muon-lr", "0.01"]) == 2
+    assert cli.main(["--stage", "A", "--data", str(dataset), "--muon-lr", "0.01"]) == 2
     assert "needs --optimizer muon" in capsys.readouterr().err
 
 

@@ -2,12 +2,19 @@
 
 ViT encoder training for the scrambled-ISA field decoder.
 
-- `scripts/train_encoder.py`: Stage A (masked patch modeling) and Stage B (supervised fine-tuning).
-- `src/vit/`: data loading (`data.py`), model (`model.py`), losses, Muon, train loop and
-  metrics; `native/metrics_native.cpp` is the C++ eval scorer (`vit._native_metrics`).
-- Build the scorer once: `python setup.py build_ext --inplace`. Run with `PYTHONPATH=src`
-  (`datagen.corpus` is found through `../datagen/src`).
-- Tests: `PYTHONPATH=src python -m pytest tests`.
+- `scripts/train_encoder.py`: thin entry point for Stage A (masked patch modeling) and Stage B
+  (supervised fine-tuning); the trainer itself is the package `vit.trainer`:
+  `config` (arguments), `schedule` (rates, level shares, sampler), `checkpoint` (formats, resume
+  rules), `loop` (what both loops share: exit codes, signals, run log, interval stats),
+  `stage_a`, `stage_b`, `cli`.
+- `src/vit/`: data loading (`data.py`), model (`model.py`), losses, Muon, train step and
+  evaluation (`train.py`), metrics; `native/metrics_native.cpp` is the C++ eval scorer
+  (`vit._native_metrics`).
+- Package `vit` depends on package `datagen` (`../datagen`: window records and labels). Install
+  both into the venv with `pip install -e ../datagen -e .`, or run from source with
+  `PYTHONPATH=src:../datagen/src`.
+- Build the scorer once: `python setup.py build_ext --inplace`.
+- Tests: `python -m pytest` (pyproject puts `src` and `../datagen/src` on the path).
 
 ## train_encoder.py
 
@@ -85,5 +92,6 @@ inference. Accumulation: `L_type` and `L_start` are exact; `L_len`, `L_group` an
 
 The dataset directory is `--data` or `$AD_TRAIN_DATA`.
 
-Exit status: 0 when the run finished (or reached `--stop-at`), 1 when the loss or gradient norm became
-non-finite, 3 when stopped by a signal. All: 2 on bad arguments or inputs.
+Exit status: 0 when the run finished (or reached `--stop-at`), 2 on bad arguments or inputs,
+3 when stopped by a signal, 4 when the loss or gradient norm became non-finite (no checkpoint
+written). 1 is Python's own status for an uncaught exception.

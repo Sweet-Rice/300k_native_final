@@ -3,19 +3,17 @@ in-projection, the Newton-Schulz output's singular values, the Muon / AdamW para
 and the two-group learning-rate schedule (CPU)."""
 from __future__ import annotations
 
-import importlib.util
 import os
-from pathlib import Path
 
 import pytest
 import torch
 
 from vit.model import ViTConfig, ViTEncoder, param_groups
 from vit.muon import Muon, newton_schulz
+from vit.trainer import checkpoint, config
 from vit.train import MuonAdamW, lr_at, make_optimizer, muon_params, set_lr
 
 SMALL = dict(rows=32, d=32, blocks=2, heads=2)
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "train_encoder.py"
 
 
 def _run(opt_cls, shapes, steps, grads_seed=1, **kw):
@@ -231,13 +229,10 @@ def test_a_real_adamw_checkpoint_loads_into_a_fresh_adamw_optimizer():
                 with_state.add(names[id(p)])
     assert with_state == {n for n in names.values()
                           if n.startswith(("embed.", "encoder.", "masked_patch_head."))}
-    spec = importlib.util.spec_from_file_location("train_encoder_muon", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    args = mod.parse_args(["--stage", "A", "--data", ckpt["args"]["data"], "--device", "cpu",
+    args = config.parse_args(["--stage", "A", "--data", ckpt["args"]["data"], "--device", "cpu",
                            "--batch", str(ckpt["args"]["batch"])])
-    assert all(ckpt["args"][k] == getattr(args, k) for k in mod.RESUME_FIXED)
-    mod.check_resume_optimizer(ckpt, "ckpt", args)                   # accepted
+    assert all(ckpt["args"][k] == getattr(args, k) for k in checkpoint.RESUME_FIXED)
+    checkpoint.check_resume_optimizer(ckpt, "ckpt", args)                   # accepted
     args.optimizer = "muon"
-    with pytest.raises(mod.UsageError):
-        mod.check_resume_optimizer(ckpt, "ckpt", args)
+    with pytest.raises(config.UsageError):
+        checkpoint.check_resume_optimizer(ckpt, "ckpt", args)
