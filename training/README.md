@@ -7,7 +7,8 @@ ViT encoder training for the scrambled-ISA field decoder.
   `config` (arguments), `schedule` (rates, level shares, sampler), `checkpoint` (formats, resume
   rules), `loop` (what both loops share: exit codes, signals, run log, interval stats),
   `stage_a`, `stage_b`, `cli`.
-- `src/vit/`: data loading (`data.py`), model (`model.py`), losses, Muon, train step and
+- `src/vit/`: data loading (package `data`: constants, curriculum, loading, compact cache,
+  batches, sampling, monitor, checks; everything re-exported from `vit.data`), model (`model.py`), losses, Muon, train step and
   evaluation (`train.py`), metrics; `native/metrics_native.cpp` is the C++ eval scorer
   (`vit._native_metrics`).
 - Package `vit` depends on package `datagen` (`../datagen`: window records and labels). Install
