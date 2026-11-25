@@ -14,13 +14,13 @@ Per-program sources, defines, include directories, full project notes (`notes`, 
 
 | Profile | Compiler | Description | Adds to base | Opt levels | Images ok | Rejected | Code MB |
 | --- | --- | --- | --- | --- | ---: | ---: | ---: |
-| `gcc-base` | GCC 15.2.0 | GCC 15 with the corpus's original flags |  | O0, O1, O2, O3, Os | 760 | 180 | 15.29 |
-| `clang-base` | Clang 19.1.1 | Clang 19, the primary compiler |  | O0, O1, O2, O3, Os, Oz | 936 | 192 | 20.11 |
-| `clang-nojt` | Clang 19.1.1 | clang-base without jump tables | `-fno-jump-tables` | O2, Os | 312 | 64 | 6.57 |
-| `clang-noinline` | Clang 19.1.1 | clang-base without inlining | `-fno-inline` | O2, Os | 312 | 64 | 4.92 |
-| `clang-outline` | Clang 19.1.1 | clang-base with the machine outliner forced on | `-mllvm -enable-machine-outliner` | O2, Os | 312 | 64 | 5.76 |
-| `clang-saverestore` | Clang 19.1.1 | clang-base with prologue/epilogue calls to libgcc's __riscv_save/__riscv_restore | `-msave-restore` | O2, Os | 312 | 64 | 6.27 |
-| `clang-fp` | Clang 19.1.1 | clang-base keeping the frame pointer | `-fno-omit-frame-pointer` | O2, Os | 312 | 64 | 6.81 |
+| `gcc-base` | GCC 15.2.0 | GCC 15 with the corpus's original flags |  | O0, O1, O2, O3, Os | 800 | 140 | 15.46 |
+| `clang-base` | Clang 19.1.1 | Clang 19, the primary compiler |  | O0, O1, O2, O3, Os, Oz | 984 | 144 | 20.31 |
+| `clang-nojt` | Clang 19.1.1 | clang-base without jump tables | `-fno-jump-tables` | O2, Os | 328 | 48 | 6.63 |
+| `clang-noinline` | Clang 19.1.1 | clang-base without inlining | `-fno-inline` | O2, Os | 328 | 48 | 4.98 |
+| `clang-outline` | Clang 19.1.1 | clang-base with the machine outliner forced on | `-mllvm -enable-machine-outliner` | O2, Os | 328 | 48 | 5.82 |
+| `clang-saverestore` | Clang 19.1.1 | clang-base with prologue/epilogue calls to libgcc's __riscv_save/__riscv_restore | `-msave-restore` | O2, Os | 328 | 48 | 6.32 |
+| `clang-fp` | Clang 19.1.1 | clang-base keeping the frame pointer | `-fno-omit-frame-pointer` | O2, Os | 328 | 48 | 6.88 |
 
 Compiler versions: Clang 19.1.1 is `clang version 19.1.1 (/home/runner/work/llvm-project/llvm-project/clang d401987fe349a87c53fe25829215b080b70c0c1a)`; GCC 15.2.0 is `riscv-none-elf-gcc (xPack GNU RISC-V Embedded GCC x86_64) 15.2.0`. `<toolchain>` is the GNU toolchain's install directory.
 
@@ -33,14 +33,14 @@ Code MB is project code (not toolchain code) summed over every ok image. `relate
 
 | Project | Tier | What it is | Build | Programs | Images ok | Rejected | Code MB | Related |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| llvm-ms | pretraining | C99 MultiSource programs from LLVM's test suite not in the earlier corpora (DOE proxy apps, ASC, TSVC, Rodinia, mafft, NPB dc) | app | 51 | 1,932 | 210 | 49.56 | `rodinia-backprop`, `tsvc` |
+| llvm-ms | pretraining | C99 MultiSource programs from LLVM's test suite not in the earlier corpora (DOE proxy apps, ASC, TSVC, Rodinia, mafft, NPB dc) | app | 51 | 2,100 | 42 | 50.23 | `rodinia-backprop`, `tsvc` |
 | llvm-ms-gnu89 | pretraining | Older MultiSource programs from LLVM's test suite not in the earlier corpora (MiBench, MediaBench, small applications) | app | 21 | 546 | 378 | 9.43 | `adpcm`, `aes`, `crc`, `gladman-aes`, `gsm`, `ijg-jpeg` |
 | machsuite | pretraining | Accelerator-design benchmark kernels (MachSuite) | app | 19 | 778 | 20 | 6.74 | `aes`, `rodinia-backprop` |
 | cbench | pretraining | cBench PGP 2.x from the cTuning collection | app | 1 | 0 | 84 | 0.00 | `infozip`, `md5` |
-| pretraining total | pretraining |  |  | 92 | 3,256 | 692 | 65.74 |  |
-| total |  |  |  | 92 | 3,256 | 692 | 65.74 |  |
+| pretraining total | pretraining |  |  | 92 | 3,424 | 524 | 66.40 |  |
+| total |  |  |  | 92 | 3,424 | 524 | 66.40 |  |
 
-Totals: 3,256 images ok (0 in the randomized lane), 692 rejected or failed, 65,735,910 project code bytes.
+Totals: 3,424 images ok (0 in the randomized lane), 524 rejected or failed, 66,401,116 project code bytes.
 
 ## Provenance
 
@@ -66,41 +66,9 @@ Projects that differ from the defaults (`-std=gnu17`, no `-nolibc` lane, nothing
 
 A function containing an instruction outside RV32IMC is excluded from the image's code ranges; an image whose exclusions exceed 2% of its code is rejected.
 
-- Excluded `_start` in `crt0.o` (toolchain-lib; 116 B on rv32i, 102 B on rv32imc) in 3,256 images of 3 projects: unsupported or reserved 32-bit RV32IMC encoding 0x01751073.
+- Excluded `_start` in `crt0.o` (toolchain-lib; 116 B on rv32i, 102 B on rv32imc) in 3,424 images of 3 projects: unsupported or reserved 32-bit RV32IMC encoding 0x01751073.
 - llvm-ms: 32 images failed (clang exited 1:       \|                          ^ MultiSource/Benchmarks/mafft/blosum.c:197:3: error: call to undeclared library function 'exit' with type 'void (int) __attribute__((noreturn))'; ISO); programs `mafft`.
 - llvm-ms: 10 images failed (riscv-none-elf-gcc exited 1:   +++ \|+#include <stdlib.h>     1 \| #define DEFAULTGOP_B -1530 MultiSource/Benchmarks/mafft/blosum.c:197:17: warning: incompatible implicit declaration of built-in funct); programs `mafft`.
-- llvm-ms: 56 images failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: /home/ptran/Projects/tra); programs `rodinia-pathfinder`, `rodinia-srad`.
-- llvm-ms: 50 images failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: MultiSource__Benchmarks_); programs `rodinia-backprop`, `rodinia-hotspot`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0x11c); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0x120); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0xca)); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0xcc)); programs `rodinia-backprop`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0xde)); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0xe2)); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0xec)); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/15.2.0/../../../../riscv-none-elf/bin/ld: main.c:(.text.main+0xf0)); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text+0x17a): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text+0x208): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-elf/); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x10): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x144): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none); programs `rodinia-srad`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x1e): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-backprop`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x20): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-backprop`.
-- llvm-ms: 6 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x3c): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-backprop`, `rodinia-pathfinder`.
-- llvm-ms: 3 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x40): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-backprop`, `rodinia-pathfinder`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x4e): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-pathfinder`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x52): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-pathfinder`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x60): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-pathfinder`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x68): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-pathfinder`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x7e): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x90): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0x9a): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0xa0): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0xc): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-e); programs `rodinia-backprop`.
-- llvm-ms: 4 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0xcc): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0xd0): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 1 image failed (riscv-none-elf-gcc exited 1: main.c:(.text.main+0xf6): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-none-); programs `rodinia-srad`.
-- llvm-ms: 3 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.startup+0x1e): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-no); programs `rodinia-backprop`.
-- llvm-ms: 3 images failed (riscv-none-elf-gcc exited 1: main.c:(.text.startup+0x3c): undefined reference to `glibc_compat_srand' /home/ptran/Projects/training/gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/../lib/gcc/riscv-no); programs `rodinia-backprop`.
 - llvm-ms-gnu89: 32 images failed (clang exited 1:       \|                   ^ In file included from MultiSource/Benchmarks/MiBench/office-ispell/correct.c:134: MultiSource/Benchmarks/MiBench/office-ispell/proto.h:262:10: fatal error:); programs `mibench-ispell`.
 - llvm-ms-gnu89: 32 images failed (clang exited 1:       \|                 ~~~~  ^ MultiSource/Benchmarks/mediabench/jpeg/jpeg-6a/jmemdos.c:248:23: error: no member named 'handle' in 'struct backing_store_struct'   248 \|   if (jdos_r); programs `mediabench-cjpeg`.
 - llvm-ms-gnu89: 32 images failed (clang exited 1:       \|             ~~~~~^ MultiSource/Applications/lemon/lempar.c:148:16: note: forward declaration of 'struct yyStackEntry'   148 \| typedef struct yyStackEntry yyStackEntry;       ); programs `lemon`.

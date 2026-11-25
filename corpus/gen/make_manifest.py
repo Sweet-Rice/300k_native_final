@@ -44,10 +44,10 @@ c99 = dict(LLVM, name="llvm-ms", cstd="gnu99", allow_undefined=["posix_memalign"
         prog("asci-smg2000", B + "ASCI_Purple/SMG2000", defines=["_POSIX_SOURCE", "HYPRE_TIMING", "HYPRE_SEQUENTIAL"], inc=[B + "ASCI_Purple/SMG2000"]),
         prog("mafft", B + "mafft", defines=["LLVM"]),
         prog("npb-dc", B + "NPB-serial/dc", defines=["SMALL_PROBLEM_SIZE"]),
-        prog("rodinia-backprop", B + "Rodinia/backprop", inc=[B + "Rodinia/Common"], related=["rodinia-backprop"]),
-        prog("rodinia-hotspot", B + "Rodinia/hotspot", inc=[B + "Rodinia/Common"]),
-        prog("rodinia-pathfinder", B + "Rodinia/pathfinder", inc=[B + "Rodinia/Common"]),
-        prog("rodinia-srad", B + "Rodinia/srad", inc=[B + "Rodinia/Common"], defines=["FMA_DISABLED=1"]),
+        prog("rodinia-backprop", B + "Rodinia/backprop", sources=[B + "Rodinia/backprop/*.c", B + "Rodinia/Common/glibc_compat_rand.c"], inc=[B + "Rodinia/Common"], related=["rodinia-backprop"]),
+        prog("rodinia-hotspot", B + "Rodinia/hotspot", sources=[B + "Rodinia/hotspot/*.c", B + "Rodinia/Common/glibc_compat_rand.c"], inc=[B + "Rodinia/Common"]),
+        prog("rodinia-pathfinder", B + "Rodinia/pathfinder", sources=[B + "Rodinia/pathfinder/*.c", B + "Rodinia/Common/glibc_compat_rand.c"], inc=[B + "Rodinia/Common"]),
+        prog("rodinia-srad", B + "Rodinia/srad", sources=[B + "Rodinia/srad/*.c", B + "Rodinia/Common/glibc_compat_rand.c"], inc=[B + "Rodinia/Common"], defines=["FMA_DISABLED=1"]),
     ] + tsvc)
 
 typeset_defs = ["OS_UNIX=1", "OS_DOS=0", "OS_MAC=0", "DB_FIX=0", "USE_STAT=1", "SAFE_DFT=0", "COLLATE=1",
