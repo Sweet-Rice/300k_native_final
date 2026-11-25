@@ -279,10 +279,9 @@ def _read_sidecar(path: str) -> tuple[str, dict[str, Any]]:
 
 
 def corpus_index(corpus: Path, passes: int, skip_nolibc_twins: bool, jobs: int) -> dict[str, Any]:
-    """An in-memory template index for --corpus: the identity lane plus, for every pass p, one
-    virtual template per scrambler lane holding every image (randomized lanes: randomize_ok images;
-    plain lanes and identity drop nolibc twins, as scramble_corpus.py --skip-nolibc-twins does).
-    Virtual templates are never scrambled: they only key window positions and quotas."""
+    """The in-memory template index: the identity lane plus, per pass, one virtual template per
+    scrambler lane holding every image (randomized lanes: randomize_ok images; plain lanes and
+    identity drop nolibc twins). Virtual templates only key window positions and quotas."""
     if not corpus.is_dir():
         raise UsageError(f"--corpus {corpus} is not a directory")
     bins = sorted(str(p) for p in corpus.iterdir() if p.suffix == ".bin" and p.is_file())
@@ -433,12 +432,8 @@ def load_encoding_table(directory: Path, document: dict[str, Any]) -> dict[str, 
 
 
 def dataset_encoding_sets(directory: Path, document: dict[str, Any]) -> dict[str, set]:
-    """Seeds and language_ids of a dataset, in either ``dataset.json`` shape.
-
-    ``train_seeds``/``train_language_ids``: its train side. ``all_seeds``/``all_language_ids``:
-    every encoding it lists (all of ``encodings``, ``skipped_encodings`` and, for a fresh-encodings
-    dataset, ``template_encodings``). ``identity_language_ids``: those of identity encodings.
-    """
+    """Seeds and language_ids of a dataset (inline ``encodings`` or ``encodings.npz``): its train
+    side, every encoding it lists, and the language_ids of its identity encodings."""
     table = load_encoding_table(directory, document)
     listed = list(document.get("skipped_encodings") or [])
     if table is None:
@@ -744,13 +739,8 @@ def _cap_windows(frac: float, quota: int, members: int) -> tuple[int, float, boo
 
 
 def allocate(units: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, Any]:
-    """Quotas of the train-side tasks for ``--target-windows``.
-
-    ``units``: one per task with ``key``, ``tier``, ``project``, ``level`` ("L0".."L4"),
-    ``profile``, ``eligible_bytes`` and ``capacity`` (windows sample_disjoint realises). Returns
-    ``task_quota`` (key -> windows), ``quotas`` (tier/project/level tree), ``shortfall``,
-    ``warnings`` and ``weights`` (as applied).
-    """
+    """Quotas of the train-side tasks for ``--target-windows`` (``units``: one per task with key,
+    tier, project, level, profile, eligible_bytes and capacity); see ``notes`` in the result."""
     target = args.target_windows
     warnings: list[str] = []
     profile_w = args.profile_weight_map or {}
@@ -903,11 +893,8 @@ def allocate(units: list[dict[str, Any]], args: argparse.Namespace) -> dict[str,
 
 def _level_shares(level_quota: dict[str, dict[str, int]], level_placed: dict[str, dict[str, int]],
                   level_w: dict[str, float] | None) -> dict[str, Any]:
-    """Requested versus achieved share of the placed windows per ladder level, overall and per tier.
-
-    requested = the normalised --level-weights (every named level, available or not), or without
-    them the level's share of the quotas before capacity limits; achieved = placed / total placed.
-    """
+    """Requested (normalised --level-weights, else quota share) versus achieved share of the
+    placed windows per ladder level, overall and per tier."""
     def table(quota: dict[str, int], placed: dict[str, int]) -> dict[str, Any]:
         levels = sorted(set(quota) | set(placed) | {lv for lv, w in (level_w or {}).items() if w > 0})
         req_w = ({lv: Fraction(level_w.get(lv, 0.0)) for lv in levels} if level_w is not None
@@ -1098,11 +1085,7 @@ def fresh_source(root: Path, img: dict[str, Any]) -> tuple[bytes, Any, Any]:
 
 
 def plain_code_rows(data: bytes, code_map: Any) -> CodeRows:
-    """Code rows of any ordinary (offset-preserving) encoding of an image: its code ranges' rows.
-
-    The same rows ``labels._ordinary_code_rows`` reads from an ordinary mapping's code ranges,
-    which ordinary geometry copies from the source code map.
-    """
+    """Code rows of any ordinary (offset-preserving) encoding of an image: its code ranges' rows."""
     rows = (len(data) + 1) // 2
     native = scrambler_backend.engine()
     if native is not None:  # the same row loop in C++, or None: the loop below runs
@@ -1666,12 +1649,7 @@ class WorkerDied(RuntimeError):
 
 
 def _get_or_raise(handle, pool, seen_workers: list):
-    """``handle.get()``, but raise instead of waiting forever when a worker died.
-
-    multiprocessing.Pool replaces a worker that dies (e.g. SIGKILL from the OOM killer) but the
-    job it was running is lost and its AsyncResult never completes. Pool workers here never exit
-    on their own (no maxtasksperchild), so any worker that has exited means a lost job.
-    """
+    """``handle.get()``, but raise when a pool worker died (e.g. OOM-killed): its job never completes."""
     while True:
         try:
             return handle.get(timeout=WORKER_POLL_S)
@@ -1688,10 +1666,7 @@ def _get_or_raise(handle, pool, seen_workers: list):
 
 def _imap(func, jobs: list, workers: int, chunksize: int = 1):
     """``map`` in order, through a fork pool when ``workers`` > 1; returns (iterator, pool).
-
-    Workers inherit ``jobs`` through the fork and receive only indices, in batches of
-    ``chunksize``, so tasks are never pickled.
-    """
+    Workers inherit ``jobs`` through the fork and receive only indices."""
     global _POOL_JOBS
     if workers > 1:
         _POOL_JOBS = (func, jobs)  # kept while the pool lives (a replacement worker forks again)
@@ -2011,12 +1986,7 @@ VERIFY_SLICE_RECORDS = 256  # records per parallel verify task (cut at (encoding
 
 
 class RecordVerifier:
-    """Per-record checks of one dataset; holds the decoded dataset.json and an image cache.
-
-    ``check_slice`` returns the shard's record count and the error messages of each record of
-    the slice, in record order. Serial and parallel verify run these same checks; ``verify``
-    collects their results in shard and record order.
-    """
+    """Per-record checks of one dataset; holds the decoded dataset.json and an image cache."""
 
     def __init__(self, out: Path, root: Path):
         self.out = out
@@ -2071,10 +2041,7 @@ class RecordVerifier:
         return loaded
 
     def check_slice(self, task: tuple[str, str, int, int | None]):
-        """``(split, shard name, first, end)`` -> (shard record count, lazy per-record message lists).
-
-        ``end`` None means the end of the shard.
-        """
+        """``(split, shard name, first, end or None)`` -> (shard record count, lazy per-record errors)."""
         split, name, first, end = task
         shard = load_shard(self.out / split / name)
         n = len(shard["bytes"])
@@ -2118,13 +2085,8 @@ class RecordVerifier:
 
 
 def _slices(path: Path) -> list[tuple[int, int | None]]:
-    """Cut one shard into record ranges of about VERIFY_SLICE_RECORDS at (encoding, image) changes.
-
-    Records of one (encoding, image) are contiguous in a shard, so cutting where the pair
-    changes keeps each image loaded by one worker. A run longer than the target is cut anyway.
-    A shard that cannot be read is one range; its worker then raises the error ``verify``
-    would raise serially, at the same point of the replay.
-    """
+    """Cut one shard into record ranges of about VERIFY_SLICE_RECORDS at (encoding, image) changes,
+    so each image is loaded by one worker; an unreadable shard is one range (its worker raises)."""
     try:
         with np.load(path, allow_pickle=False) as z:
             pairs = np.stack([z["encoding_id"], z["image_id"]], axis=1)
@@ -2160,11 +2122,7 @@ def _verify_slice(task: tuple[str, str, int, int | None]) -> tuple[int, list[lis
 
 def verify(out: Path, root: Path, jobs: int = 1) -> list[str]:
     """Verify every shard listed in ``out/dataset.json``; return error messages (empty = pass).
-
-    With ``jobs`` > 1 the records are checked in a fork pool, in slices of shards, and the
-    results are collected in shard and record order, so the messages, their order and the
-    error limit are those of the serial run.
-    """
+    The parallel run collects results in shard and record order, as the serial one."""
     verifier = RecordVerifier(out, root)
     document = verifier.document
     shard_size = document["parameters"]["shard_size"]
@@ -2212,13 +2170,8 @@ def verify(out: Path, root: Path, jobs: int = 1) -> list[str]:
 
 
 def fresh_table_errors(out: Path, document: dict[str, Any], table: dict[str, np.ndarray]) -> list[str]:
-    """Checks of ``encodings.npz`` against the records and the fresh-encoding rules.
-
-    Rows sorted and unique; per row, ``windows`` equals the records using it; every fresh row
-    has one window, its own seed (inside its slot's range, not held out, not used by a
-    --disjoint-encodings-from dataset) and its own language_id (distinct from every other row's
-    and from every encoding of the --disjoint-encodings-from datasets).
-    """
+    """Checks of ``encodings.npz``: rows sorted and unique, ``windows`` matching the records, and
+    every fresh row's seed (in its slot's range, not held out or used elsewhere) and language_id unique."""
     errors: list[str] = []
     spec, fresh = document["encodings"], document["fresh_encodings"]
     path = out / spec["file"]
@@ -2292,12 +2245,8 @@ def _overlap_keys(document: dict[str, Any], table: dict[str, np.ndarray], enc: n
 
 
 def overlap_errors(out: Path, document: dict[str, Any], limit: int) -> list[str]:
-    """Budgeted datasets: no byte of an (encoding, image) may be in two windows (any splits).
-
-    Every chunk of every listed shard becomes an interval keyed by (encoding_id, image_id)
-    (see ``_overlap_keys``); sorted by start within a key, an overlap
-    shows as a start below the previous end.
-    """
+    """No byte of an (encoding, image) may be in two windows: chunks become intervals keyed by
+    (``_overlap_keys``, image_id); sorted by start within a key, an overlap is a start below the previous end."""
     table = load_encoding_table(out, document)
     namer = None
     keys, starts, ends, where = [], [], [], []
