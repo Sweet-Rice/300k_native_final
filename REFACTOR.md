@@ -32,6 +32,48 @@ images, checkpoint format) stay identical; Ronald's scrambler logic is not edite
 5. `build_dataset.py` split into `datagen.dataset` modules (plan / fresh / shards / verify / cli).
 6. A7: untrack the committed cache. A8: document, leave (see below).
 
+## Done (see `git log compress-2..refactor`)
+
+```
+env.sh                      locations (AD_DATA, AD_CORPUS, AD_PYTHON, AD_CACHE_ROOT) + PYTHONPATH
+runs/run_stage_a.sh, launch_stage_a.sh
+tools/lr-tune/              probe.sh A|B, halving.py A|B, read_range.py (one tool, both stages)
+datagen/  (project accelerated-dragon-datagen, package datagen)
+  scripts/                  build_dataset.py, build_corpus.py: thin entry points; export_sidecar.py
+  src/datagen/scrambler/    Ronald's scrambler (moved whole; only import paths/docstrings touched) + native/
+  src/datagen/corpus/       elf, labels, windows (shared with training)
+  src/datagen/dataset/      common, cli, plan, budget, sampling, fresh, tasks, build, document, verify
+  src/datagen/corpus_build/ common, manifest, profiles, fetch, image, jobs, render, cli
+  tests/scrambler/
+training/ (project accelerated-dragon-vit, depends on datagen; package vit)
+  scripts/train_encoder.py  thin entry point
+  src/vit/trainer/          config, schedule, checkpoint, loop (shared by both stages), stage_a, stage_b, cli
+  src/vit/data/             common, curriculum, loading, compact, batches, sampling, monitor, checks
+  src/vit/                  model, losses, muon, train (step + eval), metrics (+ native/)
+  tests/
+```
+
+Exit codes: 1 is now only Python's uncaught exception. Trainer: 0/2 usage/3 stopped/4 non-finite.
+Dataset builder: 0/2 usage/3 fresh-encoding rule/4 verify errors. Corpus builder: 0/2 bad
+input (was SystemExit=1 from library code)/4 images failed.
+
+Also: untracked the committed test cache; dropped metrics.py.python-only (unreferenced copy);
+fixed a --data-feed bug (with one --data and no --cache-root, feed datasets were opened from
+--data's cache and always refused).
+
+## Still poor (left on purpose or for lack of time)
+- Long functions: run_stage_b (275 lines), render_markdown (240), the two parse_args (218/101),
+  datagen.dataset.build.build (175), allocate (151). The stage loops share their machinery now
+  (vit.trainer.loop) but each loop body is still one function.
+- render_markdown reads REPO/corpus/profiles.toml itself instead of the --profiles-file given.
+- datagen.corpus_build.common.REPO points into the source tree (default manifest/outputs and the
+  exporter script), so that package only works from a checkout, not from a wheel.
+- export_sidecar.py stays a script (it is run as a subprocess) and a test loads it with importlib.
+- training tests share fixtures by importing test_stage_a (`from .test_stage_a import ...`)
+  instead of a conftest.py.
+- No run_stage_b.sh: the Stage B recipe (data list, schedule, steps) is not in the repo yet.
+- Two dataset.json notes still say `harness.scrambler` (kept for byte-identical output).
+
 ## Not changed, on purpose
 - C++ globals (A8): moving them into module state touches every entry point of a 1,850-line
   binding file; byte-identical output is easy to break and hard to verify in the time box. The
