@@ -2,7 +2,8 @@
 
 Builds the corpus images and the training windows.
 
-- `scripts/build_corpus.py`: compiles the pinned upstream sources (`corpus/sources.toml`,
+- `scripts/build_corpus.py`: thin entry point of package `datagen.corpus_build` (modules
+  `manifest`, `profiles`, `fetch`, `image`, `jobs`, `render`, `cli`), which compiles the pinned upstream sources (`corpus/sources.toml`,
   profiles in `corpus/profiles.toml`) into flat RV32 images plus `<stem>.ranges.json` sidecars.
   `scripts/export_sidecar.py` is the relocation exporter it runs for the randomized lane.
 - `scripts/build_dataset.py`: thin entry point of package `datagen.dataset`, which plans splits,
