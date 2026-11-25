@@ -19,7 +19,6 @@
 #include "image.hpp"
 #include "isa.hpp"
 #include "json_writer.hpp"
-#include "records.hpp"
 #include "ordinary.hpp"
 #include "scrambled.hpp"
 #include "randomized.hpp"  // randomized port
@@ -738,116 +737,12 @@ PyObject* py_decode_scrambled(PyObject*, PyObject* args) {
     return make_decoded(d, d.spec == codec->padding_spec);
 }
 
-// restore_ordinary(codec, data, code_ranges, records) -> bytes or None
-// (image.restore_image's instruction loop for ordinary geometry).
-PyObject* py_restore_ordinary(PyObject*, PyObject* args) {
-    if (!require_configured()) return nullptr;
-    PyObject *codec_obj, *data, *ranges_obj, *records;
-    if (!PyArg_ParseTuple(args, "OOOO:restore_ordinary", &codec_obj, &data, &ranges_obj, &records)) return nullptr;
-    Codec* codec = codec_of(codec_obj);
-    if (!codec) return nullptr;
-    std::vector<Range> ranges;
-    if (!ranges_from(ranges_obj, ranges)) return nullptr;
-    std::vector<InstructionRecord> parsed;
-    int status = parse_restore_records(g.isa, records, ranges, g.spec_index, parsed);
-    if (status < 0) return nullptr;
-    if (status == 0) Py_RETURN_NONE;
-    View view(data);
-    if (!view.ok) return nullptr;
-    std::vector<std::uint8_t> out(view.data(), view.data() + view.size());
-    bool ok;
-    Py_BEGIN_ALLOW_THREADS
-    ok = restore_ordinary(g.isa, *codec, view.data(), view.size(), parsed, out);
-    Py_END_ALLOW_THREADS
-    if (!ok) Py_RETURN_NONE;
-    return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(out.data()), static_cast<Py_ssize_t>(out.size()));
-}
-
-// restore_randomized(codec, data, records, imm_patches, input_size) -> bytearray or None.
-// records: ((input_offset, output_offset, output_length, spec_index, input_length), ...)
-// imm_patches: dict source offset -> original imm. Mirrors the per-record loop of
-// image._restore_randomized (data segments and data patches stay in Python).
-PyObject* py_restore_randomized(PyObject*, PyObject* args) {
-    if (!require_configured()) return nullptr;
-    PyObject *codec_obj, *data, *records, *patches, *restored;
-    if (!PyArg_ParseTuple(args, "OOO!O!O!:restore_randomized", &codec_obj, &data, &PyTuple_Type, &records,
-                          &PyDict_Type, &patches, &PyByteArray_Type, &restored)) {
-        return nullptr;
-    }
-    Codec* codec = codec_of(codec_obj);
-    if (!codec) return nullptr;
-    std::vector<RestoreRecord> parsed;
-    parsed.reserve(static_cast<std::size_t>(PyTuple_GET_SIZE(records)));
-    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(records); ++i) {
-        PyObject* rec = PyTuple_GET_ITEM(records, i);
-        RestoreRecord r;
-        std::int64_t spec;
-        if (!PyTuple_Check(rec) || PyTuple_GET_SIZE(rec) != 5 || !exact_i64(PyTuple_GET_ITEM(rec, 0), r.input_offset) ||
-            !exact_i64(PyTuple_GET_ITEM(rec, 1), r.output_offset) ||
-            !exact_i64(PyTuple_GET_ITEM(rec, 2), r.output_length) || !exact_i64(PyTuple_GET_ITEM(rec, 3), spec) ||
-            !exact_i64(PyTuple_GET_ITEM(rec, 4), r.input_length)) {
-            Py_RETURN_NONE;
-        }
-        r.spec = static_cast<int>(spec);
-        PyObject* key = PyTuple_GET_ITEM(rec, 0);
-        PyObject* patch = PyDict_GetItemWithError(patches, key);
-        if (!patch && PyErr_Occurred()) return nullptr;
-        if (patch) {
-            if (!exact_i64(patch, r.patch_imm)) Py_RETURN_NONE;
-            r.has_patch = true;
-        }
-        parsed.push_back(r);
-    }
-    View view(data);
-    if (!view.ok) return nullptr;
-    std::uint8_t* target = reinterpret_cast<std::uint8_t*>(PyByteArray_AS_STRING(restored));
-    const std::size_t target_size = static_cast<std::size_t>(PyByteArray_GET_SIZE(restored));
-    bool ok = restore_randomized(g.isa, *codec, view.data(), view.size(), parsed, target, target_size);
-    if (!ok) Py_RETURN_NONE;
-    Py_RETURN_TRUE;
-}
-
-// check_ordinary_records(records, input_ranges) -> bool (True = Python loop passes).
-PyObject* py_check_ordinary_records(PyObject*, PyObject* args) {
-    if (!require_configured()) return nullptr;
-    PyObject *records, *ranges_obj;
-    if (!PyArg_ParseTuple(args, "OO:check_ordinary_records", &records, &ranges_obj)) return nullptr;
-    std::vector<Range> ranges;
-    if (!ranges_from(ranges_obj, ranges)) return nullptr;
-    int status = check_ordinary_records(g.isa, records, ranges, g.spec_index);
-    if (status < 0) return nullptr;
-    return PyBool_FromLong(status);
-}
-
-// Whether `obj` holds only exact dict (str keys), list, str, int, bool, float, None:
-// then json.loads(json.dumps(obj)) rebuilds an equal object with identical types.
-// Tuples (which json writes as lists) and anything else return 0.
-int pure_json(PyObject* obj, int depth) {
-    if (depth > 512) return 0;
-    if (obj == Py_None || PyBool_Check(obj) || PyLong_CheckExact(obj) || PyFloat_CheckExact(obj) ||
-        PyUnicode_CheckExact(obj)) {
-        return 1;
-    }
-    if (PyList_CheckExact(obj)) {
-        for (Py_ssize_t i = 0; i < PyList_GET_SIZE(obj); ++i) {
-            if (!pure_json(PyList_GET_ITEM(obj, i), depth + 1)) return 0;
-        }
-        return 1;
-    }
-    if (PyDict_CheckExact(obj)) {
-        PyObject *key, *value;
-        Py_ssize_t pos = 0;
-        while (PyDict_Next(obj, &pos, &key, &value)) {
-            if (!PyUnicode_CheckExact(key) || !pure_json(value, depth + 1)) return 0;
-        }
-        return 1;
-    }
-    return 0;
-}
-
-PyObject* py_is_pure_json(PyObject*, PyObject* obj) { return PyBool_FromLong(pure_json(obj, 0)); }
-
-PyObject* py_dumps_indent2(PyObject*, PyObject* obj) { return ad_json_dumps_indent2(obj); }
+// Entry points of the reference scrambler that the dataset/corpus/training paths never reach
+// (image restore, metadata validation, mapping JSON writing). They always decline, so the
+// Python reference runs: None (restore_*, check_ordinary_records, is_pure_json) or
+// NotImplemented (dumps_indent2).
+PyObject* py_decline(PyObject*, PyObject*) { Py_RETURN_NONE; }
+PyObject* py_not_implemented(PyObject*, PyObject*) { Py_RETURN_NOTIMPLEMENTED; }
 
 // ---------------------------------------------------------------------------------
 // Ordinary mapping generation (ordinary.cpp). Tables come from
@@ -1866,21 +1761,7 @@ PyObject* py_same_json(PyObject*, PyObject* args) {
 
 PyObject* py_canonical_sha256(PyObject*, PyObject* obj) { return ad_json_canonical_sha256(obj); }
 
-// sha256_digest(data, portable=False) -> bytes; a self-test hook for the native SHA-256.
-PyObject* py_sha256_digest(PyObject*, PyObject* args) {
-    Py_buffer buf;
-    if (!PyArg_ParseTuple(args, "y*:sha256_digest", &buf)) return nullptr;
-    unsigned char out[32];
-    sha256(static_cast<const unsigned char*>(buf.buf), static_cast<std::size_t>(buf.len), out);
-    PyBuffer_Release(&buf);
-    return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(out), 32);
-}
-
-PyObject* py_sha256_uses_shani(PyObject*, PyObject*) { return PyBool_FromLong(sha256_uses_shani()); }
-
 PyMethodDef module_methods[] = {
-    {"sha256_digest", py_sha256_digest, METH_VARARGS, "Native SHA-256 of bytes (self-test)."},
-    {"sha256_uses_shani", py_sha256_uses_shani, METH_NOARGS, "Whether native SHA-256 uses SHA-NI."},
     {"canonical_sha256", py_canonical_sha256, METH_O,
      "sha256 hex of mapping._canonical(obj), or NotImplemented."},
     {"same_json", py_same_json, METH_VARARGS, "mapping._same_json(a, b) as a bool, or None."},
@@ -1901,15 +1782,11 @@ PyMethodDef module_methods[] = {
     {"encode_instructions", py_encode_instructions, METH_VARARGS,
      "encode_scrambled for every analysed instruction: tuple of bytes or None."},
     {"decode_scrambled", py_decode_scrambled, METH_VARARGS, "transform.decode_scrambled core or None."},
-    {"restore_ordinary", py_restore_ordinary, METH_VARARGS,
-     "image.restore_image (ordinary) instruction loop: bytes or None."},
-    {"restore_randomized", py_restore_randomized, METH_VARARGS,
-     "image._restore_randomized instruction loop into a bytearray: True or None."},
-    {"check_ordinary_records", py_check_ordinary_records, METH_VARARGS,
-     "Whether mapping._validate_image's instruction loop passes."},
-    {"is_pure_json", py_is_pure_json, METH_O, "Whether json.loads(json.dumps(obj)) == obj with equal types."},
-    {"dumps_indent2", py_dumps_indent2, METH_O,
-     "json.dumps(obj, indent=2, sort_keys=True, allow_nan=False), or NotImplemented."},
+    {"restore_ordinary", py_decline, METH_VARARGS, "Always None (the Python reference runs)."},
+    {"restore_randomized", py_decline, METH_VARARGS, "Always None (the Python reference runs)."},
+    {"check_ordinary_records", py_decline, METH_VARARGS, "Always None (the Python reference runs)."},
+    {"is_pure_json", py_decline, METH_O, "Always None (the Python reference runs)."},
+    {"dumps_indent2", py_not_implemented, METH_O, "Always NotImplemented (json.dumps runs)."},
     // --- corpus port (corpus_native.cpp) ---
     {"code_rows", ad_code_rows, METH_VARARGS, "plain_code_rows row loop into a bool array: True or None."},
     {"sampler_tables", ad_sampler_tables, METH_VARARGS,

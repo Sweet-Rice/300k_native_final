@@ -40,7 +40,6 @@ private:
 };
 
 void sha256(const unsigned char* data, std::size_t size, unsigned char out[32]);
-bool sha256_uses_shani();   // whether the x86 SHA extensions path is active
 
 enum class UnitMode : int { Quadrant = 0, Bits = 1, Value = 2 };
 enum class ValueFn : int { Xor = 0, Add = 1, Permute = 2 };

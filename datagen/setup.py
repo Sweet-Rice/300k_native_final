@@ -19,7 +19,6 @@ setup(
                 f"{NATIVE}/isa.cpp",
                 f"{NATIVE}/scrambled.cpp",
                 f"{NATIVE}/image.cpp",
-                f"{NATIVE}/records.cpp",
                 f"{NATIVE}/json_writer.cpp",
                 f"{NATIVE}/ordinary.cpp",
                 f"{NATIVE}/corpus_native.cpp",  # corpus port
@@ -30,7 +29,6 @@ setup(
                 f"{NATIVE}/isa.hpp",
                 f"{NATIVE}/scrambled.hpp",
                 f"{NATIVE}/image.hpp",
-                f"{NATIVE}/records.hpp",
                 f"{NATIVE}/json_writer.hpp",
                 f"{NATIVE}/ordinary.hpp",
                 f"{NATIVE}/corpus_native.hpp",  # corpus port

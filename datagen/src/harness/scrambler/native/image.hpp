@@ -29,21 +29,4 @@ bool encode_instructions(const Isa& isa, const Codec& codec, const Analysis& ana
                          const std::unordered_map<std::uint32_t, std::int64_t>& imm_overrides,
                          std::vector<std::vector<std::uint8_t>>& out);
 
-// image.restore_image (ordinary) after record validation: decode each scrambled
-// instruction, check its spec and length, re-encode the source bytes into `out`.
-struct InstructionRecord;
-bool restore_ordinary(const Isa& isa, const Codec& codec, const std::uint8_t* data, std::size_t size,
-                      const std::vector<InstructionRecord>& records, std::vector<std::uint8_t>& out);
-
-// One record of image._restore_randomized's instruction loop.
-struct RestoreRecord {
-    std::int64_t input_offset = 0, output_offset = 0, output_length = 0, input_length = 0;
-    int spec = -1;
-    bool has_patch = false;
-    std::int64_t patch_imm = 0;
-};
-
-bool restore_randomized(const Isa& isa, const Codec& codec, const std::uint8_t* data, std::size_t size,
-                        const std::vector<RestoreRecord>& records, std::uint8_t* out, std::size_t out_size);
-
 }  // namespace ad

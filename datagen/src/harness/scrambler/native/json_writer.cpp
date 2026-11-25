@@ -337,26 +337,6 @@ private:
     std::vector<std::vector<Item>> scratch_;
 };
 
-PyObject* dumps(PyObject* obj) {
-    Writer writer;
-    int st = writer.value(obj, 0);
-    if (st == kError) {
-        return nullptr;
-    }
-    if (st == kNotImplemented) {
-        Py_RETURN_NOTIMPLEMENTED;
-    }
-    Buffer& out = writer.out();
-    PyObject* result = PyUnicode_New(static_cast<Py_ssize_t>(out.size()), 127);
-    if (result == nullptr) {
-        return nullptr;
-    }
-    if (out.size() != 0) {
-        std::memcpy(PyUnicode_1BYTE_DATA(result), out.data(), out.size());
-    }
-    return result;
-}
-
 PyObject* canonical_sha256(PyObject* obj) {
     Writer writer(true);
     int st = writer.value(obj, 0);
@@ -386,18 +366,6 @@ PyObject* ad_json_canonical_sha256(PyObject* obj) {
     }
     try {
         return canonical_sha256(obj);
-    } catch (const std::bad_alloc&) {
-        return PyErr_NoMemory();
-    }
-}
-
-PyObject* ad_json_dumps_indent2(PyObject* obj) {
-    if (obj == nullptr) {
-        PyErr_SetString(PyExc_SystemError, "ad_json_dumps_indent2: NULL argument");
-        return nullptr;
-    }
-    try {
-        return dumps(obj);
     } catch (const std::bad_alloc&) {
         return PyErr_NoMemory();
     }
