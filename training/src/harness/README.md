@@ -35,7 +35,6 @@ versus what is planned:
 | Binary unscrambler | **Existing** | `src/harness/scrambler/unscramble.py` (`unscramble` CLI) |
 | SLEIGH disassembler | **Existing** | `src/harness/scrambler/disasm.py` (`sleigh-disasm` CLI; truth-only operator tool) |
 | Operator tools | **Existing** | `src/harness/scrambler/tools.py` (`scramble_binary`, `TOOLS`, `call_tool`) |
-| Initial-pass decode survey | **Existing** | `src/accelerated_dragon/initial_pass/` (`survey()`, `initial-pass` CLI) |
 | SLEIGH equivalence engine | **Existing (test)** | `tests/harness/scrambler/test_scrambler_ghidra.py` (PyGhidra P-code comparison) |
 | Blind agent tools | *Planned* | `src/harness/agent/tools.py` (narrow binary inspection and test tools) |
 | Responses API agent loop | *Planned* | `src/harness/agent/loop.py` (turn controller and transcript logger) |
