@@ -31,7 +31,7 @@ def main() -> None:
                     f"-Wl,-T,{sources / 'relayout.ld'}", "-o", str(elf)], check=True)
     sites = [{"symbol": "four_aligned_label", "alignment": 4},
              {"symbol": "aligned_helper", "alignment": 64}]
-    subprocess.run([sys.executable, str(sources / "export_sidecar.py"), str(elf),
+    subprocess.run([sys.executable, str(sources.parents[3] / "scripts" / "export_sidecar.py"), str(elf),
                     "--alignment-sites", json.dumps(sites)], check=True)
     provenance = {"compiler": subprocess.check_output([f"{args.prefix}gcc", "--version"], text=True),
                   "flags": common + ["-Os", "-Wl,--emit-relocs,--no-relax"],

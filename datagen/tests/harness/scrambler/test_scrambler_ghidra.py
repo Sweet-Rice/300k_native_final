@@ -1152,7 +1152,7 @@ def test_complete_relocation_free_elf_exports_and_relayouts(tmp_path):
         input=".text\n.option rvc\n.globl _start\n_start:\n c.ebreak\n",
         check=True, text=True, capture_output=True,
     )
-    exporter_path = Path(__file__).with_name("fixtures") / "export_sidecar.py"
+    exporter_path = Path(__file__).resolve().parents[3] / "scripts" / "export_sidecar.py"
     module_spec = importlib.util.spec_from_file_location("empty_relocation_exporter", exporter_path)
     exporter = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(exporter)
