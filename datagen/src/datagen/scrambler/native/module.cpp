@@ -6,6 +6,16 @@
 // point returns None when it cannot reproduce the Python result exactly (an input that
 // Python would reject, or an unusual container type); the Python caller then runs the
 // reference implementation, which raises the exact exception.
+//
+// Global state (State g, OrdinaryState go, UnitsState gu): the configure_* entry points
+// fill them once per process with converted tables and strong references to Python
+// objects (classes, interned key strings). They are never released: the module uses
+// single-phase init (m_size -1), is imported once per process (fork workers inherit the
+// configured copy) and is only called with the GIL held, so the globals behave like
+// per-process constants. Moving them into per-module state (multi-phase init, a module
+// pointer through every entry point) is the clean fix; it was left out of the refactor
+// because it touches every entry point for no change in behaviour. Do not call these
+// entry points from several interpreters or without the GIL.
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
