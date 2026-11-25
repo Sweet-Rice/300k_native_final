@@ -10,12 +10,14 @@
 #   base + 64 s .. base + 64 s + 63, so 6.6M slots end at 1,622,400,000 < 2^31-1 (int32 seed);
 #   encoding_id = 1 + slot <= 6,600,001 (int32). The builder refuses a plan that would overflow.
 # Plan (--plan-only): ~32 s, 2.6 GB RSS; 12 passes give L0-L4 10.03/10.03/10.03/34.96/34.96 %, shortfall 0.
+# Paths ($AD_DATA, $AD_CORPUS, $AD_PYTHON): see env.sh.
 # Usage: [JOBS=16] [PASSES=12] recipes/stage-b-ext100k.sh [extra builder args, e.g. --plan-only]
-cd "$(dirname "$0")/.." || exit 1
-export AD_FRESH_WINDOW_ONLY=1 AD_SCRAMBLER_BACKEND=native PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src
-T=/home/ptran/Projects/training; D=$T/data; C3=$T/corpus3
+source "$(dirname "$0")/../../env.sh"
+cd "$AD_REPO/datagen" || exit 1
+export AD_FRESH_WINDOW_ONLY=1 AD_SCRAMBLER_BACKEND=native PYTHONDONTWRITEBYTECODE=1
+D=$AD_DATA; C3=$AD_CORPUS
 OUT=${OUT:-$D/stage-b-ext100k}
-exec /usr/bin/time -v -o ${TIMEFILE:-$OUT.time} $T/.venv-train/bin/python scripts/build_dataset.py \
+exec /usr/bin/time -v -o ${TIMEFILE:-$OUT.time} "$AD_PYTHON" scripts/build_dataset.py \
   --corpus $C3/images --passes ${PASSES:-12} \
   --heldout-seeds corpus/splits/heldout_seeds.txt \
   --heldout-projects $C3/heldout_projects.txt --heldout-programs 0.2 \

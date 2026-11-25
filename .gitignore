@@ -19,3 +19,4 @@ __pycache__/
 # Live run and build logs (change constantly; snapshot them into results/ when a run ends)
 *.log
 *.out
+training/runs/

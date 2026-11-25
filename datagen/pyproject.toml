@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "accelerated-dragon"
+name = "accelerated-dragon-datagen"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["pyghidra==3.1.0"]
@@ -13,10 +13,11 @@ dev = ["pytest>=8", "pyelftools>=0.33"]
 corpus = ["numpy"]
 
 [project.scripts]
-scramble = "harness.scrambler.cli:main"
-unscramble = "harness.scrambler.unscramble:main"
-scramble-batch = "harness.scrambler.batch:main"
-sleigh-disasm = "harness.scrambler.disasm:main"
+scramble = "datagen.scrambler.cli:main"
+unscramble = "datagen.scrambler.unscramble:main"
+scramble-batch = "datagen.scrambler.batch:main"
+sleigh-disasm = "datagen.scrambler.disasm:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -24,3 +25,4 @@ where = ["src"]
 # Only our own tests. corpus/_work/src holds extracted upstream archives, some of
 # which ship test_*.py files; those are untrusted and must never be collected.
 testpaths = ["tests"]
+pythonpath = ["src"]

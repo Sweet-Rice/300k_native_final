@@ -3,10 +3,11 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "accelerated-dragon"
+name = "accelerated-dragon-vit"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+# The trainer reads datasets through datagen.corpus (window records, labels).
+dependencies = ["accelerated-dragon-datagen"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyelftools>=0.33"]
@@ -14,3 +15,8 @@ train = ["torch", "numpy"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Without `pip install -e ../datagen -e .`, tests find both packages from their source trees.
+pythonpath = ["src", "../datagen/src"]
