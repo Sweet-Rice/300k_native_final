@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "accelerated-dragon"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["pyghidra==3.1.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyelftools>=0.33"]
+corpus = ["numpy"]
+train = ["torch", "numpy"]
+
+[project.scripts]
+initial-pass = "accelerated_dragon.initial_pass.cli:main"
+scramble = "harness.scrambler.cli:main"
+unscramble = "harness.scrambler.unscramble:main"
+scramble-batch = "harness.scrambler.batch:main"
+sleigh-disasm = "harness.scrambler.disasm:main"
+[tool.setuptools.packages.find]
+where = ["src"]

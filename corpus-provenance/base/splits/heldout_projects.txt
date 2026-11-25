@@ -1,0 +1,6 @@
+mujs
+libyaml
+bzip2
+monocypher
+fatfs
+multimon-ng

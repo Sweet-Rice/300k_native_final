@@ -1,0 +1,2 @@
+aaaa8060c914851a3e5ee1ba82cc3d6f80972f90638a05c6e823a37557a33758  xpack-riscv-none-elf-gcc-15.2.0-1-linux-x64.tar.gz
+8204de000b6a6921f0572e038336601e3225898e9a253c8aaa43b0a5fae8a4ce  LLVM-19.1.1-Linux-X64.tar.xz

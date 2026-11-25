@@ -1,0 +1,20 @@
+# Large or machine-specific: kept locally, not in git
+toolchains/
+.tools
+**/images/
+**/_work/
+corpus/_trial/
+# Checkpoints, run outputs and per-step logs
+*.pt
+runs/*/
+lr-tune-stage-a/*/
+*.jsonl
+# Build artifacts
+*.so
+build/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+# Live run and build logs (change constantly; snapshot them into results/ when a run ends)
+*.log
+*.out

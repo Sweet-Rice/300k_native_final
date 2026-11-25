@@ -1,0 +1,2172 @@
+# Reviewed corpus manifest: pinned, human-written upstream C projects.
+#
+# Rules (enforced by review of this file, see corpus/SOURCES.md for the rendered record):
+#   * Only upstream releases dated before 2022-06. `tag_date` is the committer date of the
+#     commit the release tag points to (not an annotated tag's tagger date), or the upstream
+#     release date for projects without a VCS tag archive; `tag_date_source` says which.
+#   * Archives come only from the project's official location and must match `sha256`.
+#   * Archives are untrusted data: extracted under corpus/_work/src/<name>/, never built
+#     with upstream build systems. scripts/build_corpus.py compiles `sources` with one
+#     generic recipe; the only build knobs are `defines` and `include_dirs` (per project,
+#     plus per program) and a program's `exclude` globs.
+#   * No code written by us goes into an image. Startup code, libc, libgcc and the linker
+#     script come from the toolchain; board glue is upstream's own files.
+#   * Projects are grouped by tier: every "pretraining" project first, then "purposeful".
+#   * Image stems are `<project>-<program>` (just `<program>` when it equals the project
+#     name) and must be unique across the whole manifest.
+#
+# Fields:
+#   name, tier ("pretraining": benchmark and test suites; "purposeful": real software),
+#   upstream, url (download), archive (file name), sha256, tag, tag_date,
+#   tag_date_source, license, license_file, root (top directory inside the archive),
+#   cstd, include_dirs, defines, libs (extra -l), link ("app": toolchain crt0 + main;
+#   "library": -nostartfiles, every project object kept), allow_undefined (symbols the
+#   upstream code calls but nothing compiled for the project or linked from the toolchain
+#   provides, e.g. integrator hooks or POSIX calls newlib lacks; bound to address 0 with
+#   --defsym; an image fails if any object linked into it defines one),
+#   common_sources (globs added to every program), notes, related (see below),
+#   summary (optional short phrase: what the project is; SOURCES.md only),
+#   license_note (optional sentence: terms that differ from `license`; SOURCES.md only),
+#   [[project.program]]: name, sources (globs relative to root), exclude (globs removed from
+#   that program's sources; each must match one), defines and include_dirs (appended after
+#   the project's), related (added to the project's tags). One program = one group.
+#   Unknown keys are an error.
+#   [project.nolibc] (optional randomized-lane attempt): sources (upstream's own
+#   freestanding support files), linked -nostdlib; notes (rendered into SOURCES.md);
+#   see SOURCES.md for the outcome.
+#
+# `related` tags name an upstream program, library or algorithm implementation that a
+# project or program contains, copies or derives from. Everything sharing a tag stays on
+# the same side of a train/held-out split, so one thing has exactly one tag name; reuse
+# an existing tag before adding a new one. Current tags:
+#   aes, gladman-aes (Brian Gladman's AES code), aes-cmac-casado-tsigas, adpcm, beebs,
+#   blake2-ref, chacha-ref, crc, cryptopp, des, eight-queens, gsm, huffman, ijg-jpeg,
+#   kissfft, matmult, md5, multimon, nettle, newlib, olden, picojpeg, poly1305-donna,
+#   qrduino, quicksort, rijndael-alg-fst, sglib, slre, sober128-ref, supercop-ref10, trio,
+#   wikisort, xxhash.
+
+# === pretraining tier
+
+[[project]]
+name = "embench-iot"
+summary = "Embedded benchmark suite"
+upstream = "https://github.com/embench/embench-iot"
+url = "https://github.com/embench/embench-iot/archive/refs/tags/embench-1.0.tar.gz"
+archive = "embench-iot-embench-1.0.tar.gz"
+sha256 = "ec188bfc2fc470bc096157e033a377d7f20ac34823c4473381c0f902d47a656b"
+tag = "embench-1.0"
+tag_date = "2021-01-21"
+tag_date_source = "tag commit 0466a18e4f6b47e19598d7c6ba72916d54b68f65 (committer date 2021-01-21T08:51:20Z)"
+license = "GPL-3.0-or-later (benchmarks carry their own compatible notices)"
+license_file = "COPYING"
+root = "embench-iot-embench-1.0"
+cstd = "gnu17"
+include_dirs = ["support", "config/riscv32/boards/ri5cyverilator", "config/riscv32/chips/generic"]
+# Values build_all.py passes by default (cpu_mhz=1, warmup_heat=1); board header enabled
+# as the riscv32/ri5cyverilator board config does.
+defines = ["HAVE_BOARDSUPPORT_H", "CPU_MHZ=1", "WARMUP_HEAT=1"]
+libs = ["m"]
+link = "app"
+# support/chip.c only wraps chipsupport.c behind a generated config.h, so the chip
+# support file is compiled directly instead.
+common_sources = ["support/main.c", "support/beebsc.c", "support/board.c",
+                  "config/riscv32/chips/generic/chipsupport.c"]
+notes = "Each benchmark is its own program group. Board: upstream riscv32/ri5cyverilator."
+tier = "pretraining"
+related = ["beebs"]
+
+[project.nolibc]
+# Embench's documented code-size configuration links upstream dummy runtime files
+# (support/dummy-*.c) with -nostdlib instead of the C library.
+sources = ["support/dummy-crt0.c", "support/dummy-libc.c", "support/dummy-libm.c",
+           "support/dummy-libgcc.c"]
+notes = """slre -O2/-O3 -nolibc images are rejected by the exporter ("nonabsolute external \
+target"): upstream `support/dummy-libc.c` declares `_ctype_` as a 4-byte `char *`, while the \
+toolchain's newlib `<ctype.h>` macros used by slre index it as a character-class table \
+(`(_ctype_ + 1)[c]`), so the code really addresses data past the end of the image \
+(e.g. `_ctype_ + 0x21`, beyond `.bss`). These images stay excluded from the randomized lane."""
+
+[[project.program]]
+name = "aha-mont64"
+sources = ["src/aha-mont64/*.c"]
+[[project.program]]
+name = "crc32"
+sources = ["src/crc32/*.c"]
+related = ["crc"]
+[[project.program]]
+name = "cubic"
+sources = ["src/cubic/*.c"]
+[[project.program]]
+name = "edn"
+sources = ["src/edn/*.c"]
+[[project.program]]
+name = "huffbench"
+sources = ["src/huffbench/*.c"]
+related = ["huffman"]
+[[project.program]]
+name = "matmult-int"
+sources = ["src/matmult-int/*.c"]
+related = ["matmult"]
+[[project.program]]
+name = "minver"
+sources = ["src/minver/*.c"]
+[[project.program]]
+name = "nbody"
+sources = ["src/nbody/*.c"]
+[[project.program]]
+name = "nettle-aes"
+sources = ["src/nettle-aes/*.c"]
+related = ["aes", "nettle"]
+[[project.program]]
+name = "nettle-sha256"
+sources = ["src/nettle-sha256/*.c"]
+related = ["nettle"]
+[[project.program]]
+name = "nsichneu"
+sources = ["src/nsichneu/*.c"]
+[[project.program]]
+name = "picojpeg"
+sources = ["src/picojpeg/*.c"]
+related = ["picojpeg"]
+[[project.program]]
+name = "qrduino"
+sources = ["src/qrduino/*.c"]
+related = ["qrduino"]
+[[project.program]]
+name = "sglib-combined"
+sources = ["src/sglib-combined/*.c"]
+related = ["sglib"]
+[[project.program]]
+name = "slre"
+sources = ["src/slre/*.c"]
+related = ["slre"]
+[[project.program]]
+name = "st"
+sources = ["src/st/*.c"]
+[[project.program]]
+name = "statemate"
+sources = ["src/statemate/*.c"]
+[[project.program]]
+name = "ud"
+sources = ["src/ud/*.c"]
+[[project.program]]
+name = "wikisort"
+sources = ["src/wikisort/*.c"]
+related = ["wikisort"]
+
+[[project]]
+name = "coremark"
+summary = "EEMBC CoreMark CPU benchmark"
+upstream = "https://github.com/eembc/coremark"
+url = "https://github.com/eembc/coremark/archive/refs/tags/v1.01.tar.gz"
+archive = "coremark-1.01.tar.gz"
+sha256 = "99c5a6d63af85a281b4e4d6ccb522c446653c435dfec9455ad73ef9e71f28bde"
+tag = "v1.01"
+tag_date = "2018-05-23"
+tag_date_source = "tag commit cfa9ab377835911f23d9b0831c7be302ed1f58de (committer date 2018-05-23T00:54:08Z); GitHub release v1.01 published 2018-05-23"
+license = "CoreMark License (EEMBC; LICENSE.md at the tag)"
+license_file = "LICENSE.md"
+root = "coremark-1.01"
+cstd = "gnu17"
+include_dirs = [".", "simple"]
+# Values the upstream Makefile passes by default (ITERATIONS=0); FLAGS_STR is a string
+# the Makefile builds from its own flags and is left empty here.
+defines = ["ITERATIONS=0", "PERFORMANCE_RUN=1", "FLAGS_STR=\"\""]
+libs = []
+link = "app"
+common_sources = []
+notes = "Upstream 'simple' port (stdio + clock()); the 'barebones' port is a template with #error placeholders."
+tier = "pretraining"
+
+[[project.program]]
+name = "coremark"
+sources = ["core_list_join.c", "core_main.c", "core_matrix.c", "core_state.c", "core_util.c",
+           "simple/core_portme.c"]
+
+[[project]]
+name = "tacle-bench"
+summary = "Worst-case-execution-time benchmark collection"
+upstream = "https://github.com/tacle/tacle-bench"
+url = "https://github.com/tacle/tacle-bench/archive/refs/tags/V1.9.tar.gz"
+archive = "tacle-bench-V1.9.tar.gz"
+sha256 = "2240f1752335b6466040d76e9ae439d8688ab0f71ec995ab23d176f749c0c09f"
+tag = "V1.9"
+tag_date = "2016-07-02"
+tag_date_source = "annotated tag object 568d7808a8514b136069885f74cdb2ac34dc73ad (tagger Martin Schoeberl, 2016-07-03T13:55:31Z, 'Version for WCET 2016 presentation') on commit a298a41a3d4cc79189c1320a03f87cdc43175771 (committer date 2016-07-02T16:59:20Z)"
+license = "No suite-wide licence; per-program notices in each benchmark's header or directory (see notes)"
+license_note = "epic carries an MIT 1989 notice limited to educational and research use (not free for commercial use); fmref has no licence statement in the source; quicksort and dijkstra are GPL (version unstated), lift GPL-3.0-or-later, ammunition GPL-2/LGPL-2 and sha LGPL (version unstated)."
+root = "tacle-bench-1.9"
+cstd = "gnu17"
+include_dirs = []
+defines = []
+libs = ["m"]
+link = "app"
+common_sources = []
+tier = "pretraining"
+notes = """Each benchmark (bench/kernel, bench/sequential, bench/app, bench/test; not bench/parallel) \
+is its own program group, built from its directory's own *.c files (TACLeBench programs are self-contained). \
+The repository states no suite-wide licence; per-program notices as found in the archive: \
+"may be used, modified, and re-distributed freely" (MRTC/SNU-RT/DSP-Stone header field): binarysearch, bsort, \
+complex_updates, countnegative, crc, fft, fir2dim, iir, insertsort, matrix1, prime, recursion, adpcm_dec, adpcm_enc, \
+ndes, cover, duff; public domain: fac; snippets.org "FREE with no restrictions" (LICENSE): bitcount; MIT \
+(license.txt, template with unfilled copyright holder): bitonic, filterbank, audiobeam; ISC: lms; BSD-3-Clause \
+(MIT 2006, license.txt): pm; GPL, version unstated: quicksort, dijkstra; GPL-3.0-or-later: lift; LGPL, version \
+unstated: sha; RSA Data Security MD5 licence: md5; GPL-2/LGPL-2: ammunition; Raymond Chen 1991 free-distribution \
+notice: anagram; IJG README terms: jfdctint, cjpeg_transupp, cjpeg_wrbmp; MIT 1989 notice limited to educational \
+and research use (not free for commercial use): epic; Sun Microsystems "unrestricted use" (license.txt): g723_enc; \
+TU Berlin COPYRIGHT (permissive): gsm_dec, gsm_encode; ITU 2001 no-fee disclaimer (copyright.txt): h264_dec; \
+David Bourgin 1994 conditions (author credit required): huff_dec, huff_enc; MPEG Software Simulation Group no-fee \
+disclaimer: mpeg2; Brian Gladman BSD-style: rijndael_dec, rijndael_enc. fmref: no licence statement in the source; \
+its directory holds only an MIT template with unfilled copyright holder. Left out: minver, st, ludcmp (Embench-IoT \
+minver/st/ud lineage), statemate and petrinet (STARC/CHaRy-generated; Embench statemate/nsichneu lineage), \
+powerwindow (Simulink Embedded Coder generated), test3 (mechanically regular 10x10 function grid, treated as \
+generated), susan (does not compile: wcclibm.h `#define size_t unsigned long` collides with wccfile.h's typedef)."""
+
+[[project.program]]
+name = "binarysearch"
+sources = ["bench/kernel/binarysearch/*.c"]
+[[project.program]]
+name = "bitcount"
+sources = ["bench/kernel/bitcount/*.c"]
+[[project.program]]
+name = "bitonic"
+sources = ["bench/kernel/bitonic/*.c"]
+[[project.program]]
+name = "bsort"
+sources = ["bench/kernel/bsort/*.c"]
+[[project.program]]
+name = "complex_updates"
+sources = ["bench/kernel/complex_updates/*.c"]
+[[project.program]]
+name = "countnegative"
+sources = ["bench/kernel/countnegative/*.c"]
+[[project.program]]
+name = "crc"
+sources = ["bench/kernel/crc/*.c"]
+related = ["crc"]
+[[project.program]]
+name = "fac"
+sources = ["bench/kernel/fac/*.c"]
+[[project.program]]
+name = "fft"
+sources = ["bench/kernel/fft/*.c"]
+[[project.program]]
+name = "filterbank"
+sources = ["bench/kernel/filterbank/*.c"]
+[[project.program]]
+name = "fir2dim"
+sources = ["bench/kernel/fir2dim/*.c"]
+[[project.program]]
+name = "iir"
+sources = ["bench/kernel/iir/*.c"]
+[[project.program]]
+name = "insertsort"
+sources = ["bench/kernel/insertsort/*.c"]
+[[project.program]]
+name = "jfdctint"
+sources = ["bench/kernel/jfdctint/*.c"]
+related = ["ijg-jpeg"]
+[[project.program]]
+name = "lms"
+sources = ["bench/kernel/lms/*.c"]
+[[project.program]]
+name = "matrix1"
+sources = ["bench/kernel/matrix1/*.c"]
+related = ["matmult"]
+[[project.program]]
+name = "md5"
+sources = ["bench/kernel/md5/*.c"]
+related = ["md5"]
+[[project.program]]
+name = "pm"
+sources = ["bench/kernel/pm/*.c"]
+[[project.program]]
+name = "prime"
+sources = ["bench/kernel/prime/*.c"]
+[[project.program]]
+name = "quicksort"
+sources = ["bench/kernel/quicksort/*.c"]
+related = ["quicksort"]
+[[project.program]]
+name = "recursion"
+sources = ["bench/kernel/recursion/*.c"]
+[[project.program]]
+name = "sha"
+sources = ["bench/kernel/sha/*.c"]
+[[project.program]]
+name = "adpcm_dec"
+sources = ["bench/sequential/adpcm_dec/*.c"]
+related = ["adpcm"]
+[[project.program]]
+name = "adpcm_enc"
+sources = ["bench/sequential/adpcm_enc/*.c"]
+related = ["adpcm"]
+[[project.program]]
+name = "ammunition"
+sources = ["bench/sequential/ammunition/*.c"]
+[[project.program]]
+name = "anagram"
+sources = ["bench/sequential/anagram/*.c"]
+[[project.program]]
+name = "audiobeam"
+sources = ["bench/sequential/audiobeam/*.c"]
+[[project.program]]
+name = "cjpeg_transupp"
+sources = ["bench/sequential/cjpeg_transupp/*.c"]
+related = ["ijg-jpeg"]
+[[project.program]]
+name = "cjpeg_wrbmp"
+sources = ["bench/sequential/cjpeg_wrbmp/*.c"]
+related = ["ijg-jpeg"]
+[[project.program]]
+name = "dijkstra"
+sources = ["bench/sequential/dijkstra/*.c"]
+[[project.program]]
+name = "epic"
+sources = ["bench/sequential/epic/*.c"]
+[[project.program]]
+name = "fmref"
+sources = ["bench/sequential/fmref/*.c"]
+[[project.program]]
+name = "g723_enc"
+sources = ["bench/sequential/g723_enc/*.c"]
+[[project.program]]
+name = "gsm_dec"
+sources = ["bench/sequential/gsm_dec/*.c"]
+related = ["gsm"]
+[[project.program]]
+name = "gsm_encode"
+sources = ["bench/sequential/gsm_encode/*.c"]
+related = ["gsm"]
+[[project.program]]
+name = "h264_dec"
+sources = ["bench/sequential/h264_dec/*.c"]
+[[project.program]]
+name = "huff_dec"
+sources = ["bench/sequential/huff_dec/*.c"]
+related = ["huffman"]
+[[project.program]]
+name = "huff_enc"
+sources = ["bench/sequential/huff_enc/*.c"]
+related = ["huffman"]
+[[project.program]]
+name = "mpeg2"
+sources = ["bench/sequential/mpeg2/*.c"]
+[[project.program]]
+name = "ndes"
+sources = ["bench/sequential/ndes/*.c"]
+related = ["des"]
+[[project.program]]
+name = "rijndael_dec"
+sources = ["bench/sequential/rijndael_dec/*.c"]
+related = ["aes", "gladman-aes"]
+[[project.program]]
+name = "rijndael_enc"
+sources = ["bench/sequential/rijndael_enc/*.c"]
+related = ["aes", "gladman-aes"]
+[[project.program]]
+name = "lift"
+sources = ["bench/app/lift/*.c"]
+[[project.program]]
+name = "cover"
+sources = ["bench/test/cover/*.c"]
+[[project.program]]
+name = "duff"
+sources = ["bench/test/duff/*.c"]
+
+[[project]]
+name = "beebs"
+summary = "Embedded energy benchmark suite"
+upstream = "https://github.com/embecosm/beebs"
+url = "https://github.com/embecosm/beebs/archive/refs/tags/embecosm-tag-1.1.tar.gz"
+archive = "beebs-embecosm-tag-1.1.tar.gz"
+sha256 = "dc4081e92a2bf31db55cf4dc5d1091db0e2d35448e3ca5da9c7706a959210d00"
+tag = "embecosm-tag-1.1"
+tag_date = "2017-07-04"
+tag_date_source = "annotated tag object f0337e64ee5b5cec5cf99aec00902a0cf9d8590e (tagger Jeremy Bennett, 2017-07-12T14:53:30Z, 'New stable commit') on commit 2744e1227c2d73884dc5145ca1ddd3980b724cf5 (committer date 2017-07-04T13:47:09Z); GitHub serves the repository as embecosm/riscv-beebs"
+license = "GPL-3.0-or-later (COPYING; benchmarks carry their own compatible notices)"
+license_file = "COPYING"
+root = "riscv-beebs-embecosm-tag-1.1"
+cstd = "gnu17"
+include_dirs = ["include", "config/riscv32/boards/ri5cyverilator", "config/riscv32/chips/ri5cy"]
+# What configure's config.h would define for a board/chip with support headers, passed
+# directly (no HAVE_CONFIG_H); CALIB_SCALE=0 is what src/common.mk.am passes when the
+# board has no calibration file (ri5cyverilator has none).
+defines = ["HAVE_BOARDSUPPORT_H", "HAVE_CHIPSUPPORT_H", "CALIB_SCALE=0"]
+libs = ["m"]
+link = "app"
+common_sources = ["src/main.c", "config/riscv32/boards/ri5cyverilator/boardsupport.c",
+                  "config/riscv32/chips/ri5cy/chipsupport.c"]
+notes = "Each benchmark is its own program group. Board: upstream riscv32/ri5cyverilator, chip riscv32/ri5cy (the platform_src of src/common.mk.am). Programs shared with Embench-IoT or TACLeBench are left out."
+tier = "pretraining"
+related = ["beebs"]
+
+[[project.program]]
+name = "aha-compress"
+sources = ["src/aha-compress/*.c"]
+[[project.program]]
+name = "compress"
+sources = ["src/compress/*.c"]
+[[project.program]]
+name = "ctl-string"
+sources = ["src/ctl-string/*.c"]
+[[project.program]]
+name = "dtoa"
+sources = ["src/dtoa/*.c"]
+[[project.program]]
+name = "expint"
+sources = ["src/expint/*.c"]
+[[project.program]]
+name = "fasta"
+sources = ["src/fasta/*.c"]
+[[project.program]]
+name = "fdct"
+sources = ["src/fdct/*.c"]
+[[project.program]]
+name = "fibcall"
+sources = ["src/fibcall/*.c"]
+[[project.program]]
+name = "fir"
+sources = ["src/fir/*.c"]
+[[project.program]]
+name = "frac"
+sources = ["src/frac/*.c"]
+[[project.program]]
+name = "janne_complex"
+sources = ["src/janne_complex/*.c"]
+[[project.program]]
+name = "lcdnum"
+sources = ["src/lcdnum/*.c"]
+[[project.program]]
+name = "levenshtein"
+sources = ["src/levenshtein/*.c"]
+[[project.program]]
+name = "mergesort"
+sources = ["src/mergesort/*.c"]
+related = ["wikisort"]
+[[project.program]]
+name = "nettle-arcfour"
+sources = ["src/nettle-arcfour/*.c"]
+related = ["nettle"]
+[[project.program]]
+name = "nettle-cast128"
+sources = ["src/nettle-cast128/*.c"]
+related = ["nettle"]
+[[project.program]]
+name = "nettle-des"
+sources = ["src/nettle-des/*.c"]
+related = ["nettle", "des"]
+[[project.program]]
+name = "nettle-md5"
+sources = ["src/nettle-md5/*.c"]
+related = ["nettle", "md5"]
+[[project.program]]
+name = "newlib-exp"
+sources = ["src/newlib-exp/*.c"]
+related = ["newlib"]
+[[project.program]]
+name = "newlib-log"
+sources = ["src/newlib-log/*.c"]
+related = ["newlib"]
+[[project.program]]
+name = "newlib-mod"
+sources = ["src/newlib-mod/*.c"]
+related = ["newlib"]
+[[project.program]]
+name = "newlib-sqrt"
+sources = ["src/newlib-sqrt/*.c"]
+related = ["newlib"]
+[[project.program]]
+name = "ns"
+sources = ["src/ns/*.c"]
+[[project.program]]
+name = "qsort"
+sources = ["src/qsort/*.c"]
+related = ["quicksort"]
+[[project.program]]
+name = "qurt"
+sources = ["src/qurt/*.c"]
+[[project.program]]
+name = "select"
+sources = ["src/select/*.c"]
+[[project.program]]
+name = "sqrt"
+sources = ["src/sqrt/*.c"]
+[[project.program]]
+name = "stb_perlin"
+sources = ["src/stb_perlin/*.c"]
+[[project.program]]
+name = "strstr"
+sources = ["src/strstr/*.c"]
+[[project.program]]
+name = "tarai"
+sources = ["src/tarai/*.c"]
+[[project.program]]
+name = "whetstone"
+sources = ["src/whetstone/*.c"]
+[[project.program]]
+name = "ctl-stack"
+sources = ["src/ctl/ctl.c"]
+defines = ["CTL_STACK"]
+[[project.program]]
+name = "ctl-vector"
+sources = ["src/ctl/ctl.c"]
+defines = ["CTL_VECTOR"]
+[[project.program]]
+name = "trio-snprintf"
+sources = ["src/trio/trio.c", "src/trio/triostr.c", "src/trio/trio_test.c"]
+defines = ["TRIO_EXTENSION=0", "TRIO_DEPRECATED=0", "TRIO_MICROSOFT=0", "TRIO_ERRORS=0",
+           "TRIO_FEATURE_FLOAT=0", "TRIO_SNPRINTF", "TRIO_SNPRINTF_ONLY"]
+related = ["trio"]
+[[project.program]]
+name = "trio-sscanf"
+sources = ["src/trio/trio.c", "src/trio/triostr.c", "src/trio/trio_test.c"]
+defines = ["TRIO_EXTENSION=0", "TRIO_DEPRECATED=0", "TRIO_MICROSOFT=0", "TRIO_ERRORS=0",
+           "TRIO_FEATURE_FLOAT=0", "TRIO_SSCANF", "TRIO_FEATURE_FILE=0", "TRIO_FEATURE_STDIO=0",
+           "TRIO_FEATURE_FD=0", "TRIO_FEATURE_DYNAMICSTRING=0", "TRIO_FEATURE_CLOSURE=0",
+           "TRIO_FEATURE_STRERR=0", "TRIO_FEATURE_LOCALE=0", "TRIO_EMBED_NAN=1",
+           "TRIO_EMBED_STRING=1"]
+related = ["trio"]
+
+[[project]]
+name = "polybench"
+summary = "Polyhedral numerical kernels"
+upstream = "https://sourceforge.net/projects/polybench/"
+url = "https://downloads.sourceforge.net/project/polybench/polybench-c-4.2.1-beta.tar.gz"
+archive = "polybench-c-4.2.1-beta.tar.gz"
+sha256 = "426519ee8443a5f2175de6a3e9328cda8917a5e33053d0e8f59855ab56d689a4"
+tag = "4.2.1-beta"
+tag_date = "2016-05-20"
+tag_date_source = "SourceForge file listing for project polybench: polybench-c-4.2.1-beta.tar.gz uploaded 2016-05-20 09:33:26 UTC (files RSS; md5 f153ac65454899d1429c6f4aa3091630 matches the archive); kernel headers stamped 'May 10, 2016'"
+license = "Ohio State University Software Distribution License (BSD-style, 3 clauses)"
+license_file = "LICENSE.txt"
+root = "polybench-c-4.2.1-beta"
+cstd = "gnu17"
+include_dirs = ["utilities"]
+defines = ["POLYBENCH_NO_FLUSH_CACHE"]
+libs = ["m"]
+link = "app"
+common_sources = ["utilities/polybench.c"]
+# newlib in the toolchain has no posix_memalign (used by the harness allocator xmalloc).
+allow_undefined = ["posix_memalign"]
+tier = "pretraining"
+[[project.program]]
+name = "correlation"
+sources = ["datamining/correlation/correlation.c"]
+[[project.program]]
+name = "covariance"
+sources = ["datamining/covariance/covariance.c"]
+[[project.program]]
+name = "2mm"
+sources = ["linear-algebra/kernels/2mm/2mm.c"]
+[[project.program]]
+name = "3mm"
+sources = ["linear-algebra/kernels/3mm/3mm.c"]
+[[project.program]]
+name = "atax"
+sources = ["linear-algebra/kernels/atax/atax.c"]
+[[project.program]]
+name = "bicg"
+sources = ["linear-algebra/kernels/bicg/bicg.c"]
+[[project.program]]
+name = "doitgen"
+sources = ["linear-algebra/kernels/doitgen/doitgen.c"]
+[[project.program]]
+name = "mvt"
+sources = ["linear-algebra/kernels/mvt/mvt.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "gemm"
+sources = ["linear-algebra/blas/gemm/gemm.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "gemver"
+sources = ["linear-algebra/blas/gemver/gemver.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "gesummv"
+sources = ["linear-algebra/blas/gesummv/gesummv.c"]
+[[project.program]]
+name = "symm"
+sources = ["linear-algebra/blas/symm/symm.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "syr2k"
+sources = ["linear-algebra/blas/syr2k/syr2k.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "syrk"
+sources = ["linear-algebra/blas/syrk/syrk.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "trmm"
+sources = ["linear-algebra/blas/trmm/trmm.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "cholesky"
+sources = ["linear-algebra/solvers/cholesky/cholesky.c"]
+[[project.program]]
+name = "durbin"
+sources = ["linear-algebra/solvers/durbin/durbin.c"]
+[[project.program]]
+name = "gramschmidt"
+sources = ["linear-algebra/solvers/gramschmidt/gramschmidt.c"]
+[[project.program]]
+name = "lu"
+sources = ["linear-algebra/solvers/lu/lu.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "ludcmp"
+sources = ["linear-algebra/solvers/ludcmp/ludcmp.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "trisolv"
+sources = ["linear-algebra/solvers/trisolv/trisolv.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "deriche"
+sources = ["medley/deriche/deriche.c"]
+[[project.program]]
+name = "floyd-warshall"
+sources = ["medley/floyd-warshall/floyd-warshall.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "nussinov"
+sources = ["medley/nussinov/nussinov.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "adi"
+sources = ["stencils/adi/adi.c"]
+[[project.program]]
+name = "fdtd-2d"
+sources = ["stencils/fdtd-2d/fdtd-2d.c"]
+[[project.program]]
+name = "heat-3d"
+sources = ["stencils/heat-3d/heat-3d.c"]
+[[project.program]]
+name = "jacobi-1d"
+sources = ["stencils/jacobi-1d/jacobi-1d.c"]
+defines = ["DATA_TYPE_IS_INT"]
+[[project.program]]
+name = "jacobi-2d"
+sources = ["stencils/jacobi-2d/jacobi-2d.c"]
+[[project.program]]
+name = "seidel-2d"
+sources = ["stencils/seidel-2d/seidel-2d.c"]
+
+[[project]]
+name = "llvm-test-suite"
+summary = "C99 programs from LLVM's test suite (Shootout, Misc, CoyoteBench, FreeBench and others)"
+upstream = "https://github.com/llvm/llvm-test-suite"
+url = "https://github.com/llvm/llvm-test-suite/archive/refs/tags/llvmorg-14.0.4.tar.gz"
+archive = "llvm-test-suite-llvmorg-14.0.4.tar.gz"
+sha256 = "c26f25ea6e7a93b6fb72f2621c88d4c53352f9d6eb228588866e01360772465a"
+tag = "llvmorg-14.0.4"
+tag_date = "2022-01-31"
+tag_date_source = "annotated tag object ff6b7793e3c74862762034f99f6cb76a1758fa62 (tagger date 2022-05-25T03:16:30Z) pointing at commit d52a93a891cde7a76aca63f7a201c5a5fe459f41 (committer date 2022-01-31T23:38:59Z), GitHub API"
+license = "Apache-2.0 WITH LLVM-exception (root LICENSE.TXT); per-directory terms in notes"
+license_note = "Fhourstones-3.1 (program fhourstones-3.1) is John Tromp copyright and 'must not be sold for profit'; enc-md5 (program trimaran-enc-md5) carries a GPL-2.0-or-later notice."
+license_file = "LICENSE.TXT"
+root = "llvm-test-suite-llvmorg-14.0.4"
+cstd = "gnu99"
+include_dirs = []
+defines = []
+libs = ["m"]
+link = "app"
+allow_undefined = ["posix_memalign"]
+common_sources = []
+notes = "Root LICENSE.TXT: Apache-2.0 WITH LLVM-exception plus legacy UIUC/NCSA; its third-party list names directories with their own terms. Licences by group: Shootout, BenchmarkGame (Computer Language Shootout programs; no licence file in the directory) and Misc (Misc/LICENSE.TXT: LLVM licence; evalloop under PSF-2) fall under the root licence; CoyoteBench almabench/lpbench: public domain (CoyoteBench/LICENSE.txt); Fhourstones-3.1: John Tromp copyright, 'must not be sold for profit' (Fhourstones-3.1/LICENSE.txt); NPB-serial/is: NASA Open Source Agreement 1.3 (NPB-serial/LICENSE); llubenchmark: LLVM licence (llubenchmark/LICENSE.TXT); Trimaran netbench-crc: NetBench notice in crc32.c; enc-md5: GPL-2.0-or-later notice in md5.c; FreeBench, BitBench, VersaBench, nbench, SciMark2-C, Linpack: no directory licence file, root licence applies. Built from the sources and defines each directory's CMakeLists.txt lists (read as data). C99-era programs; gnu99."
+tier = "pretraining"
+
+[[project.program]]
+name = "shootout-ackermann"
+sources = ["SingleSource/Benchmarks/Shootout/ackermann.c"]
+[[project.program]]
+name = "shootout-ary3"
+sources = ["SingleSource/Benchmarks/Shootout/ary3.c"]
+[[project.program]]
+name = "shootout-fib2"
+sources = ["SingleSource/Benchmarks/Shootout/fib2.c"]
+[[project.program]]
+name = "shootout-hash"
+sources = ["SingleSource/Benchmarks/Shootout/hash.c"]
+[[project.program]]
+name = "shootout-heapsort"
+sources = ["SingleSource/Benchmarks/Shootout/heapsort.c"]
+[[project.program]]
+name = "shootout-lists"
+sources = ["SingleSource/Benchmarks/Shootout/lists.c"]
+[[project.program]]
+name = "shootout-matrix"
+sources = ["SingleSource/Benchmarks/Shootout/matrix.c"]
+[[project.program]]
+name = "shootout-nestedloop"
+sources = ["SingleSource/Benchmarks/Shootout/nestedloop.c"]
+[[project.program]]
+name = "shootout-objinst"
+sources = ["SingleSource/Benchmarks/Shootout/objinst.c"]
+[[project.program]]
+name = "shootout-random"
+sources = ["SingleSource/Benchmarks/Shootout/random.c"]
+[[project.program]]
+name = "shootout-sieve"
+sources = ["SingleSource/Benchmarks/Shootout/sieve.c"]
+[[project.program]]
+name = "shootout-strcat"
+sources = ["SingleSource/Benchmarks/Shootout/strcat.c"]
+# dt.c calls posix_memalign, which newlib lacks (bound to 0 at project level).
+[[project.program]]
+name = "misc-dt"
+sources = ["SingleSource/Benchmarks/Misc/dt.c"]
+[[project.program]]
+name = "misc-evalloop"
+sources = ["SingleSource/Benchmarks/Misc/evalloop.c"]
+[[project.program]]
+name = "misc-ffbench"
+sources = ["SingleSource/Benchmarks/Misc/ffbench.c"]
+[[project.program]]
+name = "misc-fp-convert"
+sources = ["SingleSource/Benchmarks/Misc/fp-convert.c"]
+[[project.program]]
+name = "misc-himenobmtxpa"
+sources = ["SingleSource/Benchmarks/Misc/himenobmtxpa.c"]
+[[project.program]]
+name = "misc-lowercase"
+sources = ["SingleSource/Benchmarks/Misc/lowercase.c"]
+[[project.program]]
+name = "misc-mandel"
+sources = ["SingleSource/Benchmarks/Misc/mandel.c"]
+[[project.program]]
+name = "misc-mandel-2"
+sources = ["SingleSource/Benchmarks/Misc/mandel-2.c"]
+[[project.program]]
+name = "misc-matmul-f64-4x4"
+sources = ["SingleSource/Benchmarks/Misc/matmul_f64_4x4.c"]
+[[project.program]]
+name = "misc-oourafft"
+sources = ["SingleSource/Benchmarks/Misc/oourafft.c"]
+[[project.program]]
+name = "misc-pi"
+sources = ["SingleSource/Benchmarks/Misc/pi.c"]
+[[project.program]]
+name = "misc-revertbits"
+sources = ["SingleSource/Benchmarks/Misc/revertBits.c"]
+[[project.program]]
+name = "misc-richards-benchmark"
+sources = ["SingleSource/Benchmarks/Misc/richards_benchmark.c"]
+[[project.program]]
+name = "misc-salsa20"
+sources = ["SingleSource/Benchmarks/Misc/salsa20.c"]
+[[project.program]]
+name = "benchmarkgame-fannkuch"
+sources = ["SingleSource/Benchmarks/BenchmarkGame/fannkuch.c"]
+[[project.program]]
+name = "benchmarkgame-nsieve-bits"
+sources = ["SingleSource/Benchmarks/BenchmarkGame/nsieve-bits.c"]
+[[project.program]]
+name = "benchmarkgame-partialsums"
+sources = ["SingleSource/Benchmarks/BenchmarkGame/partialsums.c"]
+[[project.program]]
+name = "benchmarkgame-puzzle"
+sources = ["SingleSource/Benchmarks/BenchmarkGame/puzzle.c"]
+[[project.program]]
+name = "benchmarkgame-recursive"
+sources = ["SingleSource/Benchmarks/BenchmarkGame/recursive.c"]
+[[project.program]]
+name = "benchmarkgame-spectral-norm"
+sources = ["SingleSource/Benchmarks/BenchmarkGame/spectral-norm.c"]
+[[project.program]]
+name = "coyotebench-almabench"
+sources = ["SingleSource/Benchmarks/CoyoteBench/almabench.c"]
+[[project.program]]
+name = "coyotebench-lpbench"
+sources = ["SingleSource/Benchmarks/CoyoteBench/lpbench.c"]
+[[project.program]]
+name = "linpack-pc"
+sources = ["SingleSource/Benchmarks/Linpack/linpack-pc.c"]
+defines = ["FMA_DISABLED=1"]
+[[project.program]]
+name = "freebench-analyzer"
+sources = ["MultiSource/Benchmarks/FreeBench/analyzer/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "freebench-distray"
+sources = ["MultiSource/Benchmarks/FreeBench/distray/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "freebench-fourinarow"
+sources = ["MultiSource/Benchmarks/FreeBench/fourinarow/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "freebench-mason"
+sources = ["MultiSource/Benchmarks/FreeBench/mason/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "freebench-neural"
+sources = ["MultiSource/Benchmarks/FreeBench/neural/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "freebench-pcompress2"
+sources = ["MultiSource/Benchmarks/FreeBench/pcompress2/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "freebench-pifft"
+sources = ["MultiSource/Benchmarks/FreeBench/pifft/*.c"]
+defines = ["VERSION=\"1.00\"", "COMPDATE=\"today\"", "CFLAGS=\"\"", "HOSTNAME=\"thishost\""]
+[[project.program]]
+name = "bitbench-drop3"
+sources = ["MultiSource/Benchmarks/BitBench/drop3/*.c"]
+[[project.program]]
+name = "bitbench-five11"
+sources = ["MultiSource/Benchmarks/BitBench/five11/*.c"]
+[[project.program]]
+name = "trimaran-enc-3des"
+sources = ["MultiSource/Benchmarks/Trimaran/enc-3des/*.c"]
+[[project.program]]
+name = "trimaran-enc-md5"
+sources = ["MultiSource/Benchmarks/Trimaran/enc-md5/*.c"]
+related = ["md5"]
+[[project.program]]
+name = "trimaran-enc-rc4"
+sources = ["MultiSource/Benchmarks/Trimaran/enc-rc4/*.c"]
+[[project.program]]
+name = "trimaran-netbench-crc"
+sources = ["MultiSource/Benchmarks/Trimaran/netbench-crc/*.c"]
+related = ["crc"]
+[[project.program]]
+name = "versabench-8b10b"
+sources = ["MultiSource/Benchmarks/VersaBench/8b10b/*.c"]
+[[project.program]]
+name = "versabench-beamformer"
+sources = ["MultiSource/Benchmarks/VersaBench/beamformer/*.c"]
+defines = ["FP_ABSTOLERANCE=1e-5"]
+[[project.program]]
+name = "versabench-dbms"
+sources = ["MultiSource/Benchmarks/VersaBench/dbms/*.c"]
+[[project.program]]
+name = "fhourstones-3.1"
+sources = ["MultiSource/Benchmarks/Fhourstones-3.1/*.c"]
+[[project.program]]
+name = "llubenchmark"
+sources = ["MultiSource/Benchmarks/llubenchmark/*.c"]
+[[project.program]]
+name = "nbench"
+sources = ["MultiSource/Benchmarks/nbench/*.c"]
+defines = ["BASE_ITERATIONS=25"]
+[[project.program]]
+name = "scimark2"
+sources = ["MultiSource/Benchmarks/SciMark2-C/*.c"]
+
+[[project]]
+name = "llvm-test-suite-gnu89"
+summary = "Older K&R-style programs from LLVM's test suite (Stanford, McGill, Olden, Ptrdist and others)"
+upstream = "https://github.com/llvm/llvm-test-suite"
+url = "https://github.com/llvm/llvm-test-suite/archive/refs/tags/llvmorg-14.0.4.tar.gz"
+archive = "llvm-test-suite-llvmorg-14.0.4.tar.gz"
+sha256 = "c26f25ea6e7a93b6fb72f2621c88d4c53352f9d6eb228588866e01360772465a"
+tag = "llvmorg-14.0.4"
+tag_date = "2022-01-31"
+tag_date_source = "annotated tag object ff6b7793e3c74862762034f99f6cb76a1758fa62 (tagger date 2022-05-25T03:16:30Z) pointing at commit d52a93a891cde7a76aca63f7a201c5a5fe459f41 (committer date 2022-01-31T23:38:59Z), GitHub API"
+license = "Apache-2.0 WITH LLVM-exception (root LICENSE.TXT); per-directory terms in notes"
+license_note = "Olden may not be sold or distributed with a commercial product without consent; McCat 18-imp (L_canny.c) 'cannot be sold for profit' and MallocBench cfrac 'cannot use for profit'; Ptrdist ks and yacr2 are GPL-2.0."
+license_file = "LICENSE.TXT"
+root = "llvm-test-suite-llvmorg-14.0.4"
+cstd = "gnu89"
+include_dirs = []
+defines = []
+libs = ["m"]
+link = "app"
+allow_undefined = ["getrusage", "re_comp", "re_exec"]
+common_sources = []
+notes = "Root LICENSE.TXT: Apache-2.0 WITH LLVM-exception plus legacy UIUC/NCSA; its third-party list names directories with their own terms. Licences by group: Stanford, McGill, Dhrystone (Dhrystone/LICENSE.TXT: LLVM licence), Misc flops/fbench/ReedSolomon/perlin (root licence), BitBench uuencode/uudecode, Trimaran enc-pc1, Shootout methcall: root licence. Ptrdist (Ptrdist/LICENSE.TXT): ft UW/UC-Berkeley permissive notice; ks and yacr2 GPL-2.0 (COPYING). Olden (Olden/LICENSE.TXT): copyright Rogers/Carlisle, may not be sold or distributed with a commercial product without consent. McCat (McCat/LICENSE.TXT): LLVM licence plus McGill copyright; 18-imp L_canny.c 'cannot be sold for profit'. MallocBench cfrac: LLVM licence plus 'cannot use for profit' (cfrac/LICENSE.TXT); espresso: UC Regents copyright (espresso/LICENSE.TXT). Prolangs-C: root licence (no directory licence files for the kept programs). sim: LLVM licence plus Huang/Miller copyright (sim/LICENSE.TXT). OptimizerEval: LLVM licence (OptimizerEval/LICENSE.TXT). Old K&R code; gnu89. getrusage, re_comp and re_exec are libc functions newlib lacks; they are bound to 0."
+tier = "pretraining"
+
+[[project.program]]
+name = "stanford-bubblesort"
+sources = ["SingleSource/Benchmarks/Stanford/Bubblesort.c"]
+[[project.program]]
+name = "stanford-floatmm"
+sources = ["SingleSource/Benchmarks/Stanford/FloatMM.c"]
+[[project.program]]
+name = "stanford-intmm"
+sources = ["SingleSource/Benchmarks/Stanford/IntMM.c"]
+[[project.program]]
+name = "stanford-oscar"
+sources = ["SingleSource/Benchmarks/Stanford/Oscar.c"]
+[[project.program]]
+name = "stanford-perm"
+sources = ["SingleSource/Benchmarks/Stanford/Perm.c"]
+[[project.program]]
+name = "stanford-puzzle"
+sources = ["SingleSource/Benchmarks/Stanford/Puzzle.c"]
+[[project.program]]
+name = "stanford-queens"
+sources = ["SingleSource/Benchmarks/Stanford/Queens.c"]
+related = ["eight-queens"]
+[[project.program]]
+name = "stanford-quicksort"
+sources = ["SingleSource/Benchmarks/Stanford/Quicksort.c"]
+[[project.program]]
+name = "stanford-towers"
+sources = ["SingleSource/Benchmarks/Stanford/Towers.c"]
+[[project.program]]
+name = "stanford-treesort"
+sources = ["SingleSource/Benchmarks/Stanford/Treesort.c"]
+[[project.program]]
+name = "shootout-methcall"
+sources = ["SingleSource/Benchmarks/Shootout/methcall.c"]
+[[project.program]]
+name = "mcgill-chomp"
+sources = ["SingleSource/Benchmarks/McGill/chomp.c"]
+[[project.program]]
+name = "mcgill-exptree"
+sources = ["SingleSource/Benchmarks/McGill/exptree.c"]
+[[project.program]]
+name = "mcgill-misr"
+sources = ["SingleSource/Benchmarks/McGill/misr.c"]
+[[project.program]]
+name = "mcgill-queens"
+sources = ["SingleSource/Benchmarks/McGill/queens.c"]
+related = ["eight-queens"]
+[[project.program]]
+name = "misc-fbench"
+sources = ["SingleSource/Benchmarks/Misc/fbench.c"]
+[[project.program]]
+name = "misc-flops"
+sources = ["SingleSource/Benchmarks/Misc/flops.c"]
+[[project.program]]
+name = "misc-perlin"
+sources = ["SingleSource/Benchmarks/Misc/perlin.c"]
+[[project.program]]
+name = "misc-reedsolomon"
+sources = ["SingleSource/Benchmarks/Misc/ReedSolomon.c"]
+[[project.program]]
+name = "dhrystone"
+sources = ["SingleSource/Benchmarks/Dhrystone/dry.c"]
+[[project.program]]
+name = "ptrdist-ft"
+sources = ["MultiSource/Benchmarks/Ptrdist/ft/*.c"]
+[[project.program]]
+name = "ptrdist-ks"
+sources = ["MultiSource/Benchmarks/Ptrdist/ks/*.c"]
+[[project.program]]
+name = "ptrdist-yacr2"
+sources = ["MultiSource/Benchmarks/Ptrdist/yacr2/*.c"]
+defines = ["TODD"]
+[[project.program]]
+name = "olden-bisort"
+sources = ["MultiSource/Benchmarks/Olden/bisort/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-em3d"
+sources = ["MultiSource/Benchmarks/Olden/em3d/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-health"
+sources = ["MultiSource/Benchmarks/Olden/health/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-mst"
+sources = ["MultiSource/Benchmarks/Olden/mst/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-perimeter"
+sources = ["MultiSource/Benchmarks/Olden/perimeter/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-power"
+sources = ["MultiSource/Benchmarks/Olden/power/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-treeadd"
+sources = ["MultiSource/Benchmarks/Olden/treeadd/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-tsp"
+sources = ["MultiSource/Benchmarks/Olden/tsp/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "olden-voronoi"
+sources = ["MultiSource/Benchmarks/Olden/voronoi/*.c"]
+defines = ["TORONTO"]
+related = ["olden"]
+[[project.program]]
+name = "mccat-01-qbsort"
+sources = ["MultiSource/Benchmarks/McCat/01-qbsort/*.c"]
+[[project.program]]
+name = "mccat-03-testtrie"
+sources = ["MultiSource/Benchmarks/McCat/03-testtrie/*.c"]
+[[project.program]]
+name = "mccat-04-bisect"
+sources = ["MultiSource/Benchmarks/McCat/04-bisect/*.c"]
+[[project.program]]
+name = "mccat-05-eks"
+sources = ["MultiSource/Benchmarks/McCat/05-eks/*.c"]
+[[project.program]]
+name = "mccat-08-main"
+sources = ["MultiSource/Benchmarks/McCat/08-main/*.c"]
+[[project.program]]
+name = "mccat-09-vor"
+sources = ["MultiSource/Benchmarks/McCat/09-vor/*.c"]
+[[project.program]]
+name = "mccat-12-iotest"
+sources = ["MultiSource/Benchmarks/McCat/12-IOtest/*.c"]
+[[project.program]]
+name = "mccat-15-trie"
+sources = ["MultiSource/Benchmarks/McCat/15-trie/*.c"]
+[[project.program]]
+name = "mccat-17-bintr"
+sources = ["MultiSource/Benchmarks/McCat/17-bintr/*.c"]
+[[project.program]]
+name = "mccat-18-imp"
+sources = ["MultiSource/Benchmarks/McCat/18-imp/*.c"]
+[[project.program]]
+name = "mallocbench-cfrac"
+sources = ["MultiSource/Benchmarks/MallocBench/cfrac/cfrac.c", "MultiSource/Benchmarks/MallocBench/cfrac/pops.c", "MultiSource/Benchmarks/MallocBench/cfrac/pconst.c", "MultiSource/Benchmarks/MallocBench/cfrac/pio.c", "MultiSource/Benchmarks/MallocBench/cfrac/pabs.c", "MultiSource/Benchmarks/MallocBench/cfrac/pneg.c", "MultiSource/Benchmarks/MallocBench/cfrac/pcmp.c", "MultiSource/Benchmarks/MallocBench/cfrac/podd.c", "MultiSource/Benchmarks/MallocBench/cfrac/phalf.c", "MultiSource/Benchmarks/MallocBench/cfrac/padd.c", "MultiSource/Benchmarks/MallocBench/cfrac/psub.c", "MultiSource/Benchmarks/MallocBench/cfrac/pmul.c", "MultiSource/Benchmarks/MallocBench/cfrac/pdivmod.c", "MultiSource/Benchmarks/MallocBench/cfrac/psqrt.c", "MultiSource/Benchmarks/MallocBench/cfrac/ppowmod.c", "MultiSource/Benchmarks/MallocBench/cfrac/atop.c", "MultiSource/Benchmarks/MallocBench/cfrac/ptoa.c", "MultiSource/Benchmarks/MallocBench/cfrac/itop.c", "MultiSource/Benchmarks/MallocBench/cfrac/utop.c", "MultiSource/Benchmarks/MallocBench/cfrac/ptou.c", "MultiSource/Benchmarks/MallocBench/cfrac/errorp.c", "MultiSource/Benchmarks/MallocBench/cfrac/pfloat.c", "MultiSource/Benchmarks/MallocBench/cfrac/pidiv.c", "MultiSource/Benchmarks/MallocBench/cfrac/pimod.c", "MultiSource/Benchmarks/MallocBench/cfrac/picmp.c", "MultiSource/Benchmarks/MallocBench/cfrac/primes.c", "MultiSource/Benchmarks/MallocBench/cfrac/pcfrac.c", "MultiSource/Benchmarks/MallocBench/cfrac/pgcd.c"]
+defines = ["NOMEMOPT"]
+# utility.c calls getrusage, which newlib lacks (bound to 0 at project level).
+[[project.program]]
+name = "mallocbench-espresso"
+sources = ["MultiSource/Benchmarks/MallocBench/espresso/*.c"]
+defines = ["NOMEMOPT"]
+[[project.program]]
+name = "prolangs-agrep"
+sources = ["MultiSource/Benchmarks/Prolangs-C/agrep/*.c"]
+[[project.program]]
+name = "prolangs-allroots"
+sources = ["MultiSource/Benchmarks/Prolangs-C/allroots/*.c"]
+[[project.program]]
+name = "prolangs-fixoutput"
+sources = ["MultiSource/Benchmarks/Prolangs-C/fixoutput/*.c"]
+[[project.program]]
+name = "prolangs-football"
+sources = ["MultiSource/Benchmarks/Prolangs-C/football/*.c"]
+[[project.program]]
+name = "prolangs-gnugo"
+sources = ["MultiSource/Benchmarks/Prolangs-C/gnugo/*.c"]
+# upstream builds plot2fig only when libc has re_comp; newlib lacks re_comp/re_exec (bound to 0 at project level).
+[[project.program]]
+name = "prolangs-plot2fig"
+sources = ["MultiSource/Benchmarks/Prolangs-C/plot2fig/*.c"]
+[[project.program]]
+name = "prolangs-unix-tbl"
+sources = ["MultiSource/Benchmarks/Prolangs-C/unix-tbl/*.c"]
+[[project.program]]
+name = "bitbench-uudecode"
+sources = ["MultiSource/Benchmarks/BitBench/uudecode/*.c"]
+[[project.program]]
+name = "bitbench-uuencode"
+sources = ["MultiSource/Benchmarks/BitBench/uuencode/*.c"]
+[[project.program]]
+name = "trimaran-enc-pc1"
+sources = ["MultiSource/Benchmarks/Trimaran/enc-pc1/*.c"]
+# sim.c calls getrusage, which newlib lacks (bound to 0 at project level).
+[[project.program]]
+name = "sim"
+sources = ["MultiSource/Benchmarks/sim/*.c"]
+defines = ["UNIX"]
+[[project.program]]
+name = "optimizereval"
+sources = ["MultiSource/Benchmarks/OptimizerEval/*.c"]
+
+# === purposeful tier
+
+[[project]]
+name = "sqlite"
+summary = "SQL database engine"
+upstream = "https://www.sqlite.org/"
+url = "https://www.sqlite.org/2021/sqlite-amalgamation-3360000.zip"
+archive = "sqlite-amalgamation-3360000.zip"
+sha256 = "999826fe4c871f18919fdb8ed7ec9dd8217180854dd1fe21eea96aed36186729"
+tag = "3.36.0"
+tag_date = "2021-06-18"
+tag_date_source = "sqlite.org chronology (check-in 5c9a6c0687); SQLITE_SOURCE_ID '2021-06-18 18:36:39 5c9a6c06...'"
+license = "Public domain"
+license_file = "sqlite3.c"
+root = "sqlite-amalgamation-3360000"
+cstd = "gnu17"
+include_dirs = ["."]
+defines = ["SQLITE_OS_OTHER=1", "SQLITE_THREADSAFE=0", "SQLITE_OMIT_LOAD_EXTENSION=1",
+           "SQLITE_TEMP_STORE=3"]
+libs = []
+link = "library"
+# SQLITE_OS_OTHER requires the embedding application to supply the OS layer; no such
+# code is written for the corpus, so the two hooks resolve to address 0.
+allow_undefined = ["sqlite3_os_init", "sqlite3_os_end"]
+common_sources = []
+notes = "Library build of the amalgamation (no shell)."
+tier = "purposeful"
+
+[[project.program]]
+name = "sqlite3"
+sources = ["sqlite3.c"]
+
+[[project]]
+name = "lua"
+summary = "Lua interpreter"
+upstream = "https://www.lua.org/"
+url = "https://www.lua.org/ftp/lua-5.4.4.tar.gz"
+archive = "lua-5.4.4.tar.gz"
+sha256 = "164c7849653b80ae67bec4b7473b884bf5cc8d2dca05653475ec2ed27b9ebf61"
+tag = "5.4.4"
+tag_date = "2022-01-13"
+tag_date_source = "lua.org/ftp listing: lua-5.4.4.tar.gz dated 2022-01-13, sha256 164c7849... (matches)"
+license = "MIT"
+license_file = "src/lua.h"
+root = "lua-5.4.4"
+cstd = "gnu17"
+include_dirs = ["src"]
+# No LUA_USE_* platform define: luaconf.h's portable ISO C configuration.
+defines = []
+libs = ["m"]
+link = "app"
+common_sources = []
+notes = "Stand-alone interpreter: the whole library plus upstream's lua.c (its main). luac.c is left out: it would recompile the core as a second group."
+tier = "purposeful"
+
+[[project.program]]
+name = "lua"
+sources = ["src/*.c"]
+exclude = ["src/luac.c"]
+
+[[project]]
+name = "mujs"
+summary = "JavaScript interpreter"
+upstream = "https://mujs.com/"
+url = "https://mujs.com/downloads/mujs-1.2.0.tar.gz"
+archive = "mujs-1.2.0.tar.gz"
+sha256 = "bbb74b96c168e7120f1aa2ce0a42026eba01cff14a9234108c91795f3a4c8cd0"
+tag = "1.2.0"
+tag_date = "2021-12-08"
+tag_date_source = "tag 1.2.0 -> commit dd0a0972b4428771e6a3887da2210c7c9dd40f9c (committer date 2021-12-08T12:56:12+01:00) on codeberg.org/ccxvii/mujs and github.com/ccxvii/mujs; mujs.com/downloads lists the tarball at 2021-12-10"
+license = "ISC"
+license_file = "COPYING"
+root = "mujs-1.2.0"
+cstd = "gnu99"
+include_dirs = ["."]
+defines = []
+libs = ["m"]
+link = "app"
+common_sources = []
+notes = "Interpreter: one.c plus upstream main.c. one.c is upstream's unity file (26 #include lines, no code of its own; the Makefile builds libmujs only from it): the js*.c files are not standalone translation units (jsstate.c uses STACK/TOP macros defined in jsrun.c), so they are compiled once, through one.c. pp.c (pretty-printer tool with its own main) are left out. astnames.h/opnames.h (name-string tables) and utfdata.h (Unicode tables) are shipped data tables."
+tier = "purposeful"
+
+[[project.program]]
+name = "mujs"
+sources = ["one.c", "main.c"]
+
+[[project]]
+name = "cjson"
+summary = "JSON parser"
+upstream = "https://github.com/DaveGamble/cJSON"
+url = "https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.15.tar.gz"
+archive = "cJSON-1.7.15.tar.gz"
+sha256 = "5308fd4bd90cef7aa060558514de6a1a4a0819974a26e6ed13973c5f624c24b2"
+tag = "v1.7.15"
+tag_date = "2021-08-25"
+tag_date_source = "annotated tag v1.7.15 (tagger 2021-08-25T11:17:53Z) -> commit d348621ca93571343a56862df7de4ff3bc9b5667 (committer date 2021-08-25T11:15:09Z)"
+license = "MIT"
+license_file = "LICENSE"
+root = "cJSON-1.7.15"
+cstd = "gnu17"
+include_dirs = ["."]
+defines = []
+libs = ["m"]
+link = "library"
+common_sources = []
+notes = "Library build: cJSON.c and cJSON_Utils.c (test.c, tests/ and fuzzing/ left out)."
+tier = "purposeful"
+
+[[project.program]]
+name = "cjson"
+sources = ["cJSON.c", "cJSON_Utils.c"]
+
+[[project]]
+name = "libyaml"
+summary = "YAML parser and emitter"
+upstream = "https://github.com/yaml/libyaml"
+url = "https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz"
+archive = "libyaml-0.2.5.tar.gz"
+sha256 = "fa240dbf262be053f3898006d502d514936c818e422afdcf33921c63bed9bf2e"
+tag = "0.2.5"
+tag_date = "2020-06-01"
+tag_date_source = "annotated tag 0.2.5 (tagger 2020-06-01T21:38:54Z) -> commit 2c891fc7a770e8ba2fec34fc6b545c672beb37e6 (committer date 2020-06-01T21:19:50Z)"
+license = "MIT"
+license_file = "License"
+root = "libyaml-0.2.5"
+cstd = "gnu17"
+include_dirs = ["include", "src"]
+# No config.h ships (configure/cmake generate it); src/yaml_private.h only includes it
+# under HAVE_CONFIG_H, and the four version macros it would carry are passed directly.
+defines = ["YAML_VERSION_MAJOR=0", "YAML_VERSION_MINOR=2", "YAML_VERSION_PATCH=5",
+           "YAML_VERSION_STRING=\"0.2.5\""]
+libs = []
+link = "library"
+common_sources = []
+notes = "Library build of src/*.c (parser, loader, emitter, dumper)."
+tier = "purposeful"
+
+[[project.program]]
+name = "yaml"
+sources = ["src/*.c"]
+
+[[project]]
+name = "flac"
+summary = "FLAC audio codec"
+upstream = "https://github.com/xiph/flac"
+url = "https://github.com/xiph/flac/archive/refs/tags/1.3.4.tar.gz"
+archive = "flac-1.3.4.tar.gz"
+sha256 = "53e9dbe3ae54a9f42c1e65afe7f516c02d8393c0c6d56bc455c15e1e044069a9"
+tag = "1.3.4"
+tag_date = "2022-02-20"
+tag_date_source = "annotated tag 1.3.4 (tagger 2022-02-21T01:31:13Z) -> commit 1151c93e992bb8c7c6394e04aa880d711c531c7f (committer date 2022-02-20T17:46:15Z)"
+license = "BSD-3-Clause (libFLAC)"
+license_file = "COPYING.Xiph"
+root = "flac-1.3.4"
+cstd = "gnu89"
+include_dirs = ["include", "src/libFLAC/include"]
+# Values configure would put in config.h, passed directly (no config.h ships):
+# version string, no Ogg, no assembly/intrinsics, lround available.
+defines = ["PACKAGE_VERSION=\"1.3.4\"", "FLAC__HAS_OGG=0", "FLAC__NO_ASM", "HAVE_LROUND=1",
+           "HAVE_STDINT_H=1", "HAVE_INTTYPES_H=1", "FLAC__NO_DLL"]
+libs = ["m"]
+link = "library"
+# metadata_iterators.c restores file ownership/permissions/times; newlib has no such calls.
+allow_undefined = ["chmod", "chown", "utimensat"]
+common_sources = []
+notes = "libFLAC only; x86/PowerPC intrinsics files, Ogg glue and the Windows filename shim are left out."
+tier = "purposeful"
+
+[[project.program]]
+name = "libflac"
+sources = ["src/libFLAC/*.c"]
+exclude = ["src/libFLAC/*_intrin_*.c", "src/libFLAC/ogg_*.c", "src/libFLAC/windows_unicode_filenames.c"]
+related = ["md5"]
+
+[[project]]
+name = "zlib"
+summary = "DEFLATE compression"
+upstream = "https://github.com/madler/zlib"
+url = "https://github.com/madler/zlib/archive/refs/tags/v1.2.12.tar.gz"
+archive = "zlib-1.2.12.tar.gz"
+sha256 = "d8688496ea40fb61787500e863cc63c9afcbc524468cedeb478068924eb54932"
+tag = "v1.2.12"
+tag_date = "2022-03-27"
+tag_date_source = "annotated tag v1.2.12 (tagger 2022-03-27T23:41:00Z) -> commit 21767c654d31d2dccdde4330529775c6c5fd5389 (committer date 2022-03-27T23:05:02Z)"
+license = "Zlib"
+license_file = "README"
+root = "zlib-1.2.12"
+cstd = "gnu17"
+include_dirs = ["."]
+# configure would rewrite zconf.h to enable these; the shipped zconf.h honours the macros.
+defines = ["HAVE_UNISTD_H", "HAVE_STDARG_H"]
+libs = []
+link = "library"
+common_sources = []
+notes = "Library build of the top-level *.c (zconf.h ships). crc32.h, inffixed.h and trees.h are generated tables shipped in the archive."
+tier = "purposeful"
+
+[[project.program]]
+name = "zlib"
+sources = ["adler32.c", "compress.c", "crc32.c", "deflate.c", "gzclose.c", "gzlib.c", "gzread.c",
+           "gzwrite.c", "infback.c", "inffast.c", "inflate.c", "inftrees.c", "trees.c", "uncompr.c",
+           "zutil.c"]
+
+[[project]]
+name = "bzip2"
+summary = "bzip2 compressor and recovery tool"
+upstream = "https://sourceware.org/bzip2/"
+url = "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
+archive = "bzip2-1.0.8.tar.gz"
+sha256 = "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+tag = "bzip2-1.0.8"
+tag_date = "2019-07-13"
+tag_date_source = "sourceware.org/git/bzip2.git tag bzip2-1.0.8 -> commit 6a8690fc8d26c815e798c588f796eabe9d684cf0 (Sat, 13 Jul 2019 15:17:58 +0000)"
+license = "bzip2-1.0.6"
+license_file = "LICENSE"
+root = "bzip2-1.0.8"
+cstd = "gnu89"
+include_dirs = ["."]
+defines = []
+libs = []
+link = "app"
+# bzip2.c copies file metadata to its output (POSIX calls newlib does not provide).
+# gnu89: bzip2.c calls utime(), which newlib's <utime.h> does not declare.
+allow_undefined = ["lstat", "fchmod", "fchown", "utime"]
+common_sources = []
+notes = "bzip2: libbzip2 plus the upstream bzip2.c command-line program; bzip2recover: the standalone recovery tool. Test and helper programs (dlltest, mk251, spewG, unzcrash) are left out."
+tier = "purposeful"
+
+[[project.program]]
+name = "bzip2"
+sources = ["blocksort.c", "huffman.c", "crctable.c", "randtable.c", "compress.c", "decompress.c",
+           "bzlib.c", "bzip2.c"]
+
+[[project.program]]
+name = "bzip2recover"
+sources = ["bzip2recover.c"]
+
+[[project]]
+name = "lz4"
+summary = "LZ4 compression"
+upstream = "https://github.com/lz4/lz4"
+url = "https://github.com/lz4/lz4/archive/refs/tags/v1.9.3.tar.gz"
+archive = "lz4-1.9.3.tar.gz"
+sha256 = "030644df4611007ff7dc962d981f390361e6c97a34e5cbc393ddfbe019ffe2c1"
+tag = "v1.9.3"
+tag_date = "2020-11-16"
+tag_date_source = "lightweight tag v1.9.3 -> commit d44371841a2f1728a3f36839fd4b7e872d0927d3 (committer date 2020-11-16T04:59:35Z); GitHub release published 2020-11-16T05:06:14Z"
+license = "BSD-2-Clause (lib/)"
+license_file = "lib/LICENSE"
+root = "lz4-1.9.3"
+cstd = "gnu17"
+include_dirs = ["lib"]
+defines = []
+libs = []
+link = "library"
+common_sources = []
+notes = "lib/ only: block, HC and frame formats. lib/xxhash.c is a vendored copy of xxHash 0.6.5 (tag xxhash). lz4hc.c #includes lz4.c under LZ4_COMMONDEFS_ONLY, so lz4.c's shared inline helpers are compiled into both objects, as upstream does."
+tier = "purposeful"
+related = ["xxhash"]
+
+[[project.program]]
+name = "lz4"
+sources = ["lib/*.c"]
+
+[[project]]
+name = "zstd"
+summary = "Zstandard compression"
+upstream = "https://github.com/facebook/zstd"
+url = "https://github.com/facebook/zstd/archive/refs/tags/v1.5.2.tar.gz"
+archive = "zstd-1.5.2.tar.gz"
+sha256 = "f7de13462f7a82c29ab865820149e778cbfe01087b3a55b5332707abf9db4a6e"
+tag = "v1.5.2"
+tag_date = "2022-01-20"
+tag_date_source = "annotated tag v1.5.2 (tagger 2022-01-20T21:24:32Z) -> commit e47e674cd09583ff0503f0f6defd6d23d8b718d3 (committer date 2022-01-20T21:17:18Z)"
+license = "BSD-3-Clause OR GPL-2.0-only"
+license_file = "LICENSE"
+root = "zstd-1.5.2"
+cstd = "gnu17"
+include_dirs = ["lib", "lib/common"]
+# Assembly off (huf_decompress_amd64.S is never compiled); no ZSTD_MULTITHREAD; no legacy formats.
+defines = ["ZSTD_DISABLE_ASM=1"]
+libs = []
+link = "library"
+# lib/common minus threading.c (thread wrappers only; empty without ZSTD_MULTITHREAD).
+common_sources = ["lib/common/debug.c", "lib/common/entropy_common.c", "lib/common/error_private.c",
+                  "lib/common/fse_decompress.c", "lib/common/pool.c", "lib/common/xxhash.c",
+                  "lib/common/zstd_common.c"]
+notes = "lib/common is compiled into both programs (role common). lib/common/xxhash.[ch] is a copy of xxHash 0.8.1 (tag xxhash). zstdmt_compress.c (multithreaded compressor) is left out."
+tier = "purposeful"
+related = ["xxhash"]
+
+[[project.program]]
+name = "decompress"
+sources = ["lib/decompress/*.c"]
+
+[[project.program]]
+name = "compress"
+sources = ["lib/compress/*.c", "lib/dictBuilder/*.c"]
+exclude = ["lib/compress/zstdmt_compress.c"]
+
+[[project]]
+name = "miniz"
+summary = "DEFLATE and ZIP library"
+upstream = "https://github.com/richgel999/miniz"
+url = "https://github.com/richgel999/miniz/releases/download/2.2.0/miniz-2.2.0.zip"
+archive = "miniz-2.2.0.zip"
+sha256 = "e4aa5078999c7f7466fa6b8f9848e39ddfff9a4bafc50215764aebe1f13b3841"
+tag = "2.2.0"
+tag_date = "2021-06-27"
+tag_date_source = "lightweight tag 2.2.0 -> commit cb97387d20909c0a4728972fd0f19bfacd083c42 (committer date 2021-06-27T20:44:34Z); release asset miniz-2.2.0.zip uploaded 2021-06-27T20:45:21Z"
+license = "MIT"
+license_file = "LICENSE"
+root = "."
+cstd = "gnu89"
+include_dirs = ["."]
+defines = []
+libs = []
+link = "library"
+# miniz.c calls utime() (declared nowhere in newlib, hence gnu89) to set extracted files' times.
+allow_undefined = ["utime"]
+common_sources = []
+notes = "Official release zip: upstream's amalgamated miniz.c/miniz.h (concatenation of the tag's files; MINIZ_EXPORT is defined empty in the shipped miniz.h, so the cmake-generated miniz_export.h is not needed). examples/ left out. An independent zlib-API-compatible implementation, not zlib-derived code."
+tier = "purposeful"
+
+[[project.program]]
+name = "miniz"
+sources = ["miniz.c"]
+
+[[project]]
+name = "monocypher"
+summary = "Cryptography library"
+upstream = "https://github.com/LoupVaillant/Monocypher"
+url = "https://github.com/LoupVaillant/Monocypher/archive/refs/tags/3.1.3.tar.gz"
+archive = "Monocypher-3.1.3.tar.gz"
+sha256 = "a6fab9456eb90ba8ad52530abab404ea115dcde2dd168c9289dbaa7daaa49c2c"
+tag = "3.1.3"
+tag_date = "2022-04-25"
+tag_date_source = "tag commit c4f3d97262d090ff71781818cb5f32eafd676bf1 (committer date 2022-04-25T20:45:41Z); GitHub release 3.1.3 published 2022-04-25"
+license = "BSD-2-Clause OR CC0-1.0"
+license_file = "LICENCE.md"
+root = "Monocypher-3.1.3"
+cstd = "gnu17"
+include_dirs = ["src", "src/optional"]
+defines = []
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = "Library build of the core and the optional Ed25519 (SHA-512) module. X25519 and the Ed25519 field arithmetic are taken from SUPERCOP ref10 (comments in src/monocypher.c)."
+related = ["supercop-ref10"]
+
+[[project.program]]
+name = "monocypher"
+sources = ["src/monocypher.c", "src/optional/monocypher-ed25519.c"]
+
+[[project]]
+name = "micro-ecc"
+summary = "Elliptic-curve cryptography (ECDH, ECDSA)"
+upstream = "https://github.com/kmackay/micro-ecc"
+url = "https://github.com/kmackay/micro-ecc/archive/refs/tags/v1.1.tar.gz"
+archive = "micro-ecc-1.1.tar.gz"
+sha256 = "0e39fba553f6ae1870c3033201d3eaa61a59bf4aa3bdbabed7a26e1bb5b7e890"
+tag = "v1.1"
+tag_date = "2020-12-25"
+tag_date_source = "tag v1.1 (lightweight) -> commit 24c60e243580c7868f4334a1ba3123481fe1aa48 (committer date 2020-12-25T01:45:25Z); GitHub release object published later, 2022-01-22"
+license = "BSD-2-Clause"
+license_file = "LICENSE.txt"
+root = "micro-ecc-1.1"
+cstd = "gnu17"
+include_dirs = ["."]
+defines = ["uECC_PLATFORM=uECC_arch_other"]
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = "Library build; uECC_PLATFORM=uECC_arch_other selects the portable C paths (asm_*.inc are only included for ARM/AVR). No RNG is wired (bare metal has no default_RNG); uECC_set_rng is upstream API."
+
+[[project.program]]
+name = "micro-ecc"
+sources = ["uECC.c"]
+
+[[project]]
+name = "littlefs"
+summary = "Flash filesystem"
+upstream = "https://github.com/littlefs-project/littlefs"
+url = "https://github.com/littlefs-project/littlefs/archive/refs/tags/v2.5.0.tar.gz"
+archive = "littlefs-2.5.0.tar.gz"
+sha256 = "07de0d788c2a849a137715b48cce9daeb3fdc7570873ac6faae4566432e140c8"
+tag = "v2.5.0"
+tag_date = "2022-04-14"
+tag_date_source = "tag v2.5.0 (lightweight) -> commit 40dba4a556e0d81dfbe64301a6aa4e18ceca896c (committer date 2022-04-14T03:49:41Z); GitHub release published 2022-04-14"
+license = "BSD-3-Clause"
+license_file = "LICENSE.md"
+root = "littlefs-2.5.0"
+cstd = "gnu17"
+include_dirs = [".", "bd"]
+defines = []
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = "Library build of littlefs plus its in-archive RAM block device (bd/lfs_rambd.c)."
+
+[[project.program]]
+name = "littlefs"
+sources = ["lfs.c", "lfs_util.c", "bd/lfs_rambd.c"]
+
+[[project]]
+name = "coremqtt"
+summary = "MQTT client"
+upstream = "https://github.com/FreeRTOS/coreMQTT"
+url = "https://github.com/FreeRTOS/coreMQTT/archive/refs/tags/v1.2.0.tar.gz"
+archive = "coreMQTT-1.2.0.tar.gz"
+sha256 = "bfb78e62d260e7e6e87b81a33ee108e080168239026921a960946da60f97ebfe"
+tag = "v1.2.0"
+tag_date = "2021-11-11"
+tag_date_source = "annotated tag fc4314f203d1f3d4dd791ef53476eab280a97c51 (tagger date 2021-11-12T00:56:14Z) -> commit 785f2f2117d621b31cc7db1e28f0d7d977812b07 (committer date 2021-11-11T20:17:38Z); GitHub release published 2021-11-12"
+license = "MIT"
+license_file = "LICENSE"
+root = "coreMQTT-1.2.0"
+cstd = "gnu17"
+include_dirs = ["source/include", "source/interface"]
+defines = ["MQTT_DO_NOT_USE_CUSTOM_CONFIG"]
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = "Library build; MQTT_DO_NOT_USE_CUSTOM_CONFIG selects source/include/core_mqtt_config_defaults.h only."
+
+[[project.program]]
+name = "coremqtt"
+sources = ["source/*.c"]
+
+[[project]]
+name = "spiffs"
+summary = "SPI flash filesystem"
+upstream = "https://github.com/pellepl/spiffs"
+url = "https://github.com/pellepl/spiffs/archive/refs/tags/0.3.7.tar.gz"
+archive = "spiffs-0.3.7.tar.gz"
+sha256 = "3a7510fa78ac39297a3a4db5c3d35f0777d2dcf8bbfe95708f9dc8111c11b532"
+tag = "0.3.7"
+tag_date = "2017-07-17"
+tag_date_source = "tag 0.3.7 (lightweight) -> commit 287148c46587089c4543a21eef2d6e9e14b88364 (committer date 2017-07-17T07:45:16Z); GitHub release published 2017-07-17"
+license = "MIT"
+license_file = "LICENSE"
+root = "spiffs-0.3.7"
+cstd = "gnu17"
+include_dirs = ["src", "src/default", "src/test"]
+defines = ["NO_TEST"]
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = "Library build with upstream src/default/spiffs_config.h, which includes src/test/params_test.h for its parameters; NO_TEST turns SPIFFS_LOCK/UNLOCK into no-ops instead of calls to the test harness."
+
+[[project.program]]
+name = "spiffs"
+sources = ["src/spiffs_*.c"]
+
+[[project]]
+name = "fatfs"
+summary = "FAT filesystem"
+upstream = "http://elm-chan.org/fsw/ff/"
+url = "http://elm-chan.org/fsw/ff/arc/ff14b.zip"
+archive = "ff14b.zip"
+sha256 = "d4605ab7c418fc4cc4cb555c8129482873add6f5ca5f25810e7ca8cfd57d07cb"
+tag = "R0.14b"
+tag_date = "2021-04-17"
+tag_date_source = "elm-chan.org/fsw/ff/updates.html lists 'R0.14b Apr 17, 2021'; archives.html lists arc/ff14b.zip dated Apr 17, 2021; source/*.c and LICENSE.txt zip timestamps 2021-04-17"
+license = "LicenseRef-FatFs (BSD-1-Clause-style FatFs licence)"
+license_file = "LICENSE.txt"
+root = "."
+cstd = "gnu17"
+include_dirs = ["source"]
+defines = []
+libs = []
+link = "library"
+allow_undefined = ["disk_status", "disk_initialize", "disk_read", "disk_write", "disk_ioctl", "get_fattime"]
+common_sources = []
+tier = "purposeful"
+notes = "Library build of ff.c with the shipped default ffconf.h (no LFN, so ffunicode.c and ffsystem.c compile to nothing and are left out). The diskio.c template is not compiled: it calls fictitious RAM_/MMC_/USB_disk_* drivers without declarations; the media-access layer (disk_*) and get_fattime are integrator-supplied and bound to 0."
+
+[[project.program]]
+name = "fatfs"
+sources = ["source/ff.c"]
+
+[[project]]
+name = "bearssl"
+summary = "Cryptographic primitives of the BearSSL TLS library"
+upstream = "https://bearssl.org/"
+url = "https://bearssl.org/bearssl-0.6.tar.gz"
+archive = "bearssl-0.6.tar.gz"
+sha256 = "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14"
+tag = "0.6"
+tag_date = "2018-08-14"
+tag_date_source = "bearssl.org/changelog.html: 'bearssl-0.6.tar.gz, released on August 14th, 2018'"
+license = "MIT"
+license_file = "LICENSE.txt"
+root = "bearssl-0.6"
+cstd = "gnu17"
+include_dirs = ["inc", "src"]
+defines = ["BR_ARMEL_CORTEXM_GCC=0", "BR_AES_X86NI=0", "BR_SSE2=0", "BR_POWER8=0", "BR_RDRAND=0",
+           "BR_INT128=0", "BR_UMUL128=0", "BR_USE_URANDOM=0", "BR_USE_WIN32_RAND=0",
+           "BR_USE_UNIX_TIME=0", "BR_USE_WIN32_TIME=0"]
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = """Library build of the hand-written primitives: hashes, MACs, HKDF, DRBGs, block/stream \
+ciphers, AEAD, big integers (i15/i31/i32/i62), EC, RSA, ASN.1/key encoders. Left out: every file emitted \
+by BearSSL's T0 compiler ("Automatically generated code" headers: src/codec/pemdec.c, \
+src/ssl/ssl_hs_client.c, src/ssl/ssl_hs_server.c, src/x509/skey_decoder.c, src/x509/x509_decoder.c, \
+src/x509/x509_minimal.c), and with them the SSL engine (src/ssl, needs the handshake code) and the \
+X.509 validators that wrap the generated decoders. Assembly/intrinsic back ends are off by define. \
+One program: the public-key code needs the hash/DRBG/codec code (br_ccopy, br_hmac_drbg_*, \
+br_mgf1_xor) and Poly1305-i15 needs the i15 integers, so no split links on its own. \
+src/symcipher/des_support.c says its key schedule is adapted from Crypto++ des.cpp (public domain)."""
+related = ["cryptopp"]
+
+[[project.program]]
+name = "bearssl"
+sources = ["src/settings.c", "src/codec/*.c", "src/hash/*.c", "src/mac/*.c", "src/kdf/*.c", "src/rand/*.c",
+           "src/symcipher/*.c", "src/aead/*.c", "src/int/*.c", "src/ec/*.c", "src/rsa/*.c",
+           "src/x509/asn1enc.c", "src/x509/encode_*.c", "src/x509/x509_knownkey.c"]
+# pemdec.c is T0-compiler output; the x86/POWER8 back ends compile to empty files or
+# "unavailable" stubs with their switches off.
+exclude = ["src/codec/pemdec.c", "src/symcipher/*x86ni*.c", "src/symcipher/*pwr8*.c",
+           "src/symcipher/*sse2*.c", "src/hash/ghash_pclmul.c", "src/hash/ghash_pwr8.c"]
+
+[[project]]
+name = "libtomcrypt"
+summary = "Cryptography library"
+upstream = "https://github.com/libtom/libtomcrypt"
+url = "https://github.com/libtom/libtomcrypt/archive/refs/tags/v1.18.2.tar.gz"
+archive = "libtomcrypt-1.18.2.tar.gz"
+sha256 = "d870fad1e31cb787c85161a8894abb9d7283c2a654a9d3d4c6d45a1eba59952c"
+tag = "v1.18.2"
+tag_date = "2018-07-01"
+tag_date_source = "annotated tag 3f34b49646b22cc395522bc9c3c448ee2d27e6bc (tagger date 2018-07-01T20:49:03Z) -> commit 7e7eb695d581782f04b24dc444cbfde86af59853 (committer date 2018-07-01T20:49:01Z); GitHub release published 2018-07-02"
+license = "LicenseRef-PublicDomain OR WTFPL"
+license_file = "LICENSE"
+root = "libtomcrypt-1.18.2"
+cstd = "gnu17"
+include_dirs = ["src/headers"]
+defines = ["LTC_SOURCE", "LTC_NO_ASM"]
+libs = []
+link = "library"
+allow_undefined = ["dsa_generate_pqg"]
+common_sources = ["src/misc/crypt/crypt_argchk.c", "src/misc/crypt/crypt_cipher_descriptor.c",
+                  "src/misc/crypt/crypt_hash_descriptor.c", "src/misc/crypt/crypt_prng_descriptor.c",
+                  "src/misc/crypt/crypt_ltc_mp_descriptor.c",
+                  "src/misc/crypt/crypt_*_is_valid.c", "src/misc/crypt/crypt_find_cipher*.c",
+                  "src/misc/crypt/crypt_find_hash.c", "src/misc/crypt/crypt_find_hash_any.c",
+                  "src/misc/crypt/crypt_find_hash_id.c", "src/misc/crypt/crypt_find_prng.c",
+                  "src/misc/crypt/crypt_register_cipher.c", "src/misc/crypt/crypt_register_hash.c",
+                  "src/misc/crypt/crypt_register_prng.c", "src/misc/crypt/crypt_unregister_*.c",
+                  "src/misc/zeromem.c", "src/misc/burn_stack.c", "src/misc/mem_neq.c",
+                  "src/misc/compare_testvector.c", "src/misc/error_to_string.c", "src/hashes/helper/*.c"]
+tier = "purposeful"
+notes = """Library build with the shipped tomcrypt_custom.h defaults; LTC_SOURCE as upstream's makefile sets \
+it, LTC_NO_ASM. No math provider is compiled (src/math/*_desc.c and src/math/fp excluded): the \
+public-key code calls through the ltc_mp descriptor table, so it links with an empty table. common \
+is the registry/argument-check/zeromem infrastructure plus the hash_memory helpers that both programs \
+call. pk excludes src/pk/dsa/dsa_generate_pqg.c (it alone needs the SHA-2 descriptors from sym); \
+dsa_make_key's call to it is bound to 0. *_tab.c and sober128tab.c are #included by their ciphers, not \
+compiled separately; Katja, ltc_ecc_mulmod.c (non-timing-resistant) and crypt_inits.c are disabled by \
+the default config and left out. Derived code (sym): AES from rijndael-alg-fst.c (Rijmen, Bosselaers, \
+Barreto), BLAKE2 from the BLAKE2 reference, ChaCha from DJB's chacha-ref.c, Poly1305 from \
+poly1305-donna, SOBER-128 from Qualcomm's s128fast.c."""
+
+[[project.program]]
+name = "sym"
+related = ["rijndael-alg-fst", "blake2-ref", "chacha-ref", "poly1305-donna", "sober128-ref"]
+sources = ["src/ciphers/*.c", "src/ciphers/*/*.c", "src/modes/*/*.c", "src/stream/*/*.c",
+           "src/hashes/*.c", "src/hashes/*/*.c", "src/mac/*/*.c", "src/encauth/*/*.c", "src/prngs/*.c",
+           "src/misc/adler32.c", "src/misc/crc32.c", "src/misc/base64/*.c", "src/misc/hkdf/*.c",
+           "src/misc/pkcs5/*.c", "src/misc/crypt/crypt.c", "src/misc/crypt/crypt_constants.c",
+           "src/misc/crypt/crypt_sizes.c", "src/misc/crypt/crypt_fsa.c",
+           "src/misc/crypt/crypt_register_all_*.c"]
+exclude = ["src/ciphers/aes/aes_tab.c", "src/ciphers/safer/safer_tab.c", "src/ciphers/twofish/twofish_tab.c",
+           "src/hashes/whirl/whirltab.c", "src/stream/sober128/sober128tab.c"]
+
+[[project.program]]
+name = "pk"
+sources = ["src/pk/*/*.c", "src/pk/asn1/der/*/*.c", "src/math/multi.c", "src/math/rand_bn.c",
+           "src/math/rand_prime.c", "src/math/radix_to_bin.c", "src/misc/pk_get_oid.c",
+           "src/misc/crypt/crypt_find_hash_oid.c"]
+exclude = ["src/pk/dsa/dsa_generate_pqg.c", "src/pk/katja/*.c", "src/pk/ecc/ltc_ecc_mulmod.c"]
+
+[[project]]
+name = "mbedtls"
+summary = "TLS and cryptography library"
+upstream = "https://github.com/Mbed-TLS/mbedtls"
+url = "https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v2.28.0.tar.gz"
+archive = "mbedtls-2.28.0.tar.gz"
+sha256 = "6519579b836ed78cc549375c7c18b111df5717e86ca0eeff4cb64b2674f424cc"
+tag = "v2.28.0"
+tag_date = "2021-12-15"
+tag_date_source = "annotated tag 784a02c3515ce98ac365d22a889f236826104417 (tagger date 2021-12-16T10:32:27Z) -> commit 8b3f26a5ac38d4fdccbc5c5366229f3e01dafcc0 (committer date 2021-12-15T13:47:54Z); GitHub release published 2021-12-17"
+license = "Apache-2.0"
+license_file = "LICENSE"
+root = "mbedtls-2.28.0"
+cstd = "gnu17"
+include_dirs = ["include", "library", "configs"]
+defines = ["MBEDTLS_CONFIG_FILE=\"config-no-entropy.h\""]
+libs = []
+link = "library"
+common_sources = []
+tier = "purposeful"
+notes = """Library build with upstream configs/config-no-entropy.h (no entropy module, no net, no FS_IO, \
+no timing; RSA, ECDSA, bignum, X.509 CRT/CRL parsing, PEM, AES/CCM/GCM, SHA-256/512, HMAC_DRBG, self \
+tests). Sources are exactly the library files that config compiles to non-empty objects. Left out: \
+script-generated library/error.c and library/version_features.c (nothing in this set references them) \
+and 3rdparty/. The config defines MBEDTLS_HAVE_ASM and it cannot be undefined with -D; 2.28.0 has no \
+RISC-V inline assembly (bn_mul.h, aria.c, timing.c paths are guarded by other architectures), so no \
+assembly is compiled. TLS is not in this config, and the shipped TLS configs (config-suite-b.h, \
+config-ccm-psk-tls1_2.h) share the cipher/hash files, so a separate TLS program would duplicate \
+sources across groups. One program: the public-key/X.509 code calls md, AES (PEM) and HMAC_DRBG."""
+
+[[project.program]]
+name = "mbedtls"
+sources = ["library/aes.c", "library/asn1parse.c", "library/asn1write.c", "library/base64.c",
+           "library/bignum.c", "library/ccm.c", "library/cipher.c", "library/cipher_wrap.c",
+           "library/constant_time.c", "library/ecdsa.c", "library/ecp.c", "library/ecp_curves.c",
+           "library/gcm.c", "library/hmac_drbg.c", "library/md.c", "library/oid.c", "library/pem.c",
+           "library/pk.c", "library/pk_wrap.c", "library/pkparse.c", "library/pkwrite.c",
+           "library/platform.c", "library/platform_util.c", "library/rsa.c", "library/rsa_internal.c",
+           "library/sha256.c", "library/sha512.c", "library/version.c", "library/x509.c",
+           "library/x509_crl.c", "library/x509_crt.c"]
+
+[[project]]
+name = "kissfft"
+summary = "FFT library (fixed-point and float builds)"
+upstream = "https://github.com/mborgerding/kissfft"
+url = "https://github.com/mborgerding/kissfft/archive/refs/tags/131.1.0.tar.gz"
+archive = "kissfft-131.1.0.tar.gz"
+sha256 = "76c1aac87ddb7258f34b08a13f0eebf9e53afa299857568346aa5c82bcafaf1a"
+tag = "131.1.0"
+tag_date = "2021-02-10"
+tag_date_source = "tag commit 8f47a67f595a6641c566087bf5277034be64f24d (committer date 2021-02-10T01:29:17Z); GitHub release 131.1.0 published 2021-02-16"
+license = "BSD-3-Clause"
+license_file = "COPYING"
+root = "kissfft-131.1.0"
+cstd = "gnu17"
+include_dirs = ["."]
+defines = []
+libs = ["m"]
+link = "library"
+common_sources = []
+notes = "Library build of the five C sources (no tools/tests, no SIMD). One program per scalar type, selected exactly as upstream's Makefile/CMake do (FIXED_POINT=16 / FIXED_POINT=32 / float default). Twiddle setup calls cos/sin, so fixed builds still pull some soft-float code."
+tier = "purposeful"
+related = ["kissfft"]
+
+[[project.program]]
+name = "fixed16"
+sources = ["kiss_fft.c", "kiss_fftr.c", "kiss_fftnd.c", "kiss_fftndr.c", "kfc.c"]
+defines = ["FIXED_POINT=16"]
+[[project.program]]
+name = "fixed32"
+sources = ["kiss_fft.c", "kiss_fftr.c", "kiss_fftnd.c", "kiss_fftndr.c", "kfc.c"]
+defines = ["FIXED_POINT=32"]
+[[project.program]]
+name = "float"
+sources = ["kiss_fft.c", "kiss_fftr.c", "kiss_fftnd.c", "kiss_fftndr.c", "kfc.c"]
+
+[[project]]
+name = "cmsis-dsp"
+summary = "DSP function library (fixed-point and float)"
+upstream = "https://github.com/ARM-software/CMSIS_5"
+url = "https://github.com/ARM-software/CMSIS_5/archive/refs/tags/5.9.0.tar.gz"
+archive = "CMSIS_5-5.9.0.tar.gz"
+sha256 = "9ce693dd15c41f02506adda79323c077912b3211303ca0d9b28b8ebe735a7031"
+tag = "5.9.0"
+tag_date = "2022-05-02"
+tag_date_source = "CMSIS_5 annotated tag 5.9.0 (tagger date 2022-05-02T10:58:24Z) on commit 2b7495b8535bdcb306dac29b9ded4cfb679d7e5c (committer date 2022-05-02T10:56:44Z); GitHub release 5.9.0 published 2022-05-02"
+license = "Apache-2.0"
+license_file = "CMSIS/DSP/LICENSE.txt"
+root = "CMSIS_5-5.9.0"
+cstd = "gnu17"
+include_dirs = ["CMSIS/DSP/Include", "CMSIS/DSP/PrivateInclude", "CMSIS/Core/Include"]
+# Upstream CMake defaults: LOOPUNROLL=ON (ARM_MATH_LOOPUNROLL); DISABLEFLOAT16 is upstream's
+# own option and the f16 kernels are left out. No ARM_MATH_NEON/HELIUM/MVE*: the portable C
+# paths are compiled; __ARM_FEATURE_DSP is not defined for RISC-V, so no DSP intrinsics.
+defines = ["ARM_MATH_LOOPUNROLL", "DISABLEFLOAT16"]
+libs = ["m"]
+link = "library"
+common_sources = []
+notes = "CMSIS-DSP from the CMSIS_5 5.9.0 combined archive (the standalone CMSIS-DSP 5.9.0 tag lacks CMSIS-Core's cmsis_compiler.h; here it comes from CMSIS/Core/Include and selects cmsis_gcc.h). Portable C paths only, per-function sources (not the per-family aggregate .c files). Programs = function family x arithmetic (fixed: q7/q15/q31 and u8/u16/u32 bitwise; float: f32/f64). FFT/fast-math/controller programs link CommonTables/arm_common_tables.c and arm_const_structs.c (twiddle, bit-reverse and sine tables: data). arm_mve_tables.c (generated by Scripts/genMVETwiddleCoefs.py, MVE only), f16 kernels and arm_bitreversal2.S are not compiled."
+tier = "purposeful"
+
+[[project.program]]
+name = "basic-fixed"
+sources = ["CMSIS/DSP/Source/BasicMathFunctions/arm_*_q7.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_*_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_*_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_*_u8.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_*_u16.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_*_u32.c"]
+[[project.program]]
+name = "basic-float"
+sources = ["CMSIS/DSP/Source/BasicMathFunctions/arm_*_f32.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_*_f64.c"]
+[[project.program]]
+name = "complex-fixed"
+sources = ["CMSIS/DSP/Source/ComplexMathFunctions/arm_*_q15.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_*_q31.c", "CMSIS/DSP/Source/FastMathFunctions/arm_sqrt_q15.c", "CMSIS/DSP/Source/FastMathFunctions/arm_sqrt_q31.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c"]
+[[project.program]]
+name = "complex-float"
+sources = ["CMSIS/DSP/Source/ComplexMathFunctions/arm_*_f32.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_*_f64.c"]
+[[project.program]]
+name = "controller-fixed"
+sources = ["CMSIS/DSP/Source/ControllerFunctions/arm_*_q15.c", "CMSIS/DSP/Source/ControllerFunctions/arm_*_q31.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c", "CMSIS/DSP/Source/CommonTables/arm_const_structs.c"]
+[[project.program]]
+name = "controller-float"
+sources = ["CMSIS/DSP/Source/ControllerFunctions/arm_*_f32.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c", "CMSIS/DSP/Source/CommonTables/arm_const_structs.c"]
+[[project.program]]
+name = "fastmath-fixed"
+sources = ["CMSIS/DSP/Source/FastMathFunctions/arm_*_q15.c", "CMSIS/DSP/Source/FastMathFunctions/arm_*_q31.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c", "CMSIS/DSP/Source/CommonTables/arm_const_structs.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_abs_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_abs_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_negate_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_negate_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_shift_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_shift_q31.c"]
+[[project.program]]
+name = "fastmath-float"
+sources = ["CMSIS/DSP/Source/FastMathFunctions/arm_*_f32.c", "CMSIS/DSP/Source/FastMathFunctions/arm_*_f64.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c", "CMSIS/DSP/Source/CommonTables/arm_const_structs.c"]
+[[project.program]]
+name = "filtering-fixed"
+sources = ["CMSIS/DSP/Source/FilteringFunctions/arm_*_q7.c", "CMSIS/DSP/Source/FilteringFunctions/arm_*_q15.c", "CMSIS/DSP/Source/FilteringFunctions/arm_*_q31.c", "CMSIS/DSP/Source/SupportFunctions/arm_copy_q15.c", "CMSIS/DSP/Source/SupportFunctions/arm_fill_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_abs_q15.c", "CMSIS/DSP/Source/FastMathFunctions/arm_divide_q15.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c"]
+[[project.program]]
+name = "filtering-float"
+sources = ["CMSIS/DSP/Source/FilteringFunctions/arm_*_f32.c", "CMSIS/DSP/Source/FilteringFunctions/arm_*_f64.c"]
+[[project.program]]
+name = "interpolation-fixed"
+sources = ["CMSIS/DSP/Source/InterpolationFunctions/arm_*_q7.c", "CMSIS/DSP/Source/InterpolationFunctions/arm_*_q15.c", "CMSIS/DSP/Source/InterpolationFunctions/arm_*_q31.c"]
+[[project.program]]
+name = "interpolation-float"
+sources = ["CMSIS/DSP/Source/InterpolationFunctions/arm_*_f32.c"]
+[[project.program]]
+name = "matrix-fixed"
+sources = ["CMSIS/DSP/Source/MatrixFunctions/arm_*_q7.c", "CMSIS/DSP/Source/MatrixFunctions/arm_*_q15.c", "CMSIS/DSP/Source/MatrixFunctions/arm_*_q31.c"]
+[[project.program]]
+name = "matrix-float"
+sources = ["CMSIS/DSP/Source/MatrixFunctions/arm_*_f32.c", "CMSIS/DSP/Source/MatrixFunctions/arm_*_f64.c"]
+[[project.program]]
+name = "statistics-fixed"
+sources = ["CMSIS/DSP/Source/StatisticsFunctions/arm_*_q7.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_*_q15.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_*_q31.c", "CMSIS/DSP/Source/FastMathFunctions/arm_sqrt_q15.c", "CMSIS/DSP/Source/FastMathFunctions/arm_sqrt_q31.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c"]
+[[project.program]]
+name = "statistics-float"
+sources = ["CMSIS/DSP/Source/StatisticsFunctions/arm_*_f32.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_*_f64.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_add_f32.c"]
+[[project.program]]
+name = "support-fixed"
+sources = ["CMSIS/DSP/Source/SupportFunctions/arm_*_q7.c", "CMSIS/DSP/Source/SupportFunctions/arm_*_q15.c", "CMSIS/DSP/Source/SupportFunctions/arm_*_q31.c"]
+exclude = ["CMSIS/DSP/Source/SupportFunctions/arm_float_to_*.c"]
+[[project.program]]
+name = "support-float"
+sources = ["CMSIS/DSP/Source/SupportFunctions/arm_*_f32.c", "CMSIS/DSP/Source/SupportFunctions/arm_*_f64.c", "CMSIS/DSP/Source/SupportFunctions/arm_*_to_float.c", "CMSIS/DSP/Source/SupportFunctions/arm_float_to_*.c"]
+[[project.program]]
+name = "transform-fixed"
+sources = ["CMSIS/DSP/Source/TransformFunctions/arm_*_q15.c", "CMSIS/DSP/Source/TransformFunctions/arm_*_q31.c", "CMSIS/DSP/Source/TransformFunctions/arm_bitreversal.c", "CMSIS/DSP/Source/TransformFunctions/arm_bitreversal2.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c", "CMSIS/DSP/Source/CommonTables/arm_const_structs.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_absmax_q15.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_absmax_q31.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_cmplx_mag_q15.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_cmplx_mag_q31.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_cmplx_mult_cmplx_q15.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_cmplx_mult_cmplx_q31.c", "CMSIS/DSP/Source/FastMathFunctions/arm_divide_q15.c", "CMSIS/DSP/Source/FastMathFunctions/arm_divide_q31.c", "CMSIS/DSP/Source/FastMathFunctions/arm_vlog_q31.c", "CMSIS/DSP/Source/FastMathFunctions/arm_sqrt_q15.c", "CMSIS/DSP/Source/FastMathFunctions/arm_sqrt_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_abs_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_abs_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_dot_prod_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_dot_prod_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_mult_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_mult_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_offset_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_scale_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_scale_q31.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_shift_q15.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_shift_q31.c", "CMSIS/DSP/Source/MatrixFunctions/arm_mat_vec_mult_q15.c", "CMSIS/DSP/Source/MatrixFunctions/arm_mat_vec_mult_q31.c"]
+[[project.program]]
+name = "transform-float"
+sources = ["CMSIS/DSP/Source/TransformFunctions/arm_*_f32.c", "CMSIS/DSP/Source/TransformFunctions/arm_*_f64.c", "CMSIS/DSP/Source/TransformFunctions/arm_bitreversal.c", "CMSIS/DSP/Source/TransformFunctions/arm_bitreversal2.c", "CMSIS/DSP/Source/CommonTables/arm_common_tables.c", "CMSIS/DSP/Source/CommonTables/arm_const_structs.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_absmax_f32.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_cmplx_mag_f32.c", "CMSIS/DSP/Source/ComplexMathFunctions/arm_cmplx_mult_cmplx_f32.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_dot_prod_f32.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_mult_f32.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_offset_f32.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_scale_f32.c", "CMSIS/DSP/Source/MatrixFunctions/arm_mat_vec_mult_f32.c", "CMSIS/DSP/Source/FastMathFunctions/arm_vlog_f32.c"]
+[[project.program]]
+name = "bayes"
+sources = ["CMSIS/DSP/Source/BayesFunctions/arm_*_f32.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_max_f32.c"]
+[[project.program]]
+name = "distance"
+sources = ["CMSIS/DSP/Source/DistanceFunctions/arm_*_distance*.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_dot_prod_f32.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_dot_prod_f64.c", "CMSIS/DSP/Source/BasicMathFunctions/arm_offset_f32.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_mean_f32.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_power_f32.c", "CMSIS/DSP/Source/StatisticsFunctions/arm_power_f64.c"]
+exclude = ["CMSIS/DSP/Source/DistanceFunctions/arm_*_f16.c"]
+[[project.program]]
+name = "quaternion"
+sources = ["CMSIS/DSP/Source/QuaternionMathFunctions/arm_*_f32.c"]
+[[project.program]]
+name = "svm"
+sources = ["CMSIS/DSP/Source/SVMFunctions/arm_*_f32.c"]
+
+[[project]]
+name = "opus"
+summary = "Opus audio codec (fixed-point and float builds)"
+upstream = "https://opus-codec.org/"
+url = "https://archive.mozilla.org/pub/opus/opus-1.3.1.tar.gz"
+archive = "opus-1.3.1.tar.gz"
+sha256 = "65b58e1e25b2a114157014736a3d9dfeaad8d41be1c8179866f144a2fb44ff9d"
+tag = "v1.3.1"
+tag_date = "2019-04-12"
+tag_date_source = "xiph/opus annotated tag v1.3.1 (tagger date 2019-04-12T22:02:48Z) on commit e85ed7726db5d677c9c0677298ea0cb9c65bdd23 (committer date 2019-04-12T20:26:57Z); release tarball sha256 matches archive.mozilla.org/pub/opus/SHA256SUMS.txt"
+license = "BSD-3-Clause"
+license_file = "COPYING"
+root = "opus-1.3.1"
+cstd = "gnu17"
+include_dirs = ["include", "celt", "silk"]
+# No config.h ships (only config.h.in / config.h.cmake.in), so HAVE_CONFIG_H stays undefined;
+# OPUS_BUILD, VAR_ARRAYS (C99 VLAs, configure's default stack allocator) and HAVE_LRINT/
+# HAVE_LRINTF (newlib's libm has both) are what configure's config.h would provide.
+defines = ["OPUS_BUILD", "VAR_ARRAYS", "HAVE_LRINT", "HAVE_LRINTF"]
+libs = ["m"]
+link = "library"
+common_sources = []
+notes = "Library build of libopus (celt + silk + src) with the source sets of celt_sources.mk / silk_sources.mk / opus_sources.mk; demos and opus_compare left out; no x86/ARM/MIPS paths. fixed: FIXED_POINT + DISABLE_FLOAT_API (configure --enable-fixed-point --disable-float-api), silk/fixed; float: default float build, silk/float + tonality analysis (src/analysis.c, mlp.c, mlp_data.c: Keras-exported weight tables, data). celt/static_modes_*.h are mode tables dumped by dump_modes.c (data). celt/kiss_fft.c is a derivative of KISS FFT."
+tier = "purposeful"
+related = ["kissfft"]
+
+[[project.program]]
+name = "fixed"
+sources = ["celt/*.c", "silk/*.c", "silk/fixed/*.c", "src/*.c"]
+exclude = ["celt/opus_custom_demo.c", "src/*_demo.c", "src/opus_compare.c", "src/analysis.c", "src/mlp.c", "src/mlp_data.c"]
+defines = ["FIXED_POINT", "DISABLE_FLOAT_API"]
+include_dirs = ["silk/fixed"]
+[[project.program]]
+name = "float"
+sources = ["celt/*.c", "silk/*.c", "silk/float/*.c", "src/*.c"]
+exclude = ["celt/opus_custom_demo.c", "src/*_demo.c", "src/opus_compare.c"]
+include_dirs = ["silk/float"]
+
+[[project]]
+name = "codec2"
+summary = "Speech codec and FreeDV modems"
+upstream = "https://github.com/drowe67/codec2-dev"
+url = "https://github.com/drowe67/codec2-dev/archive/refs/tags/v1.0.3.tar.gz"
+archive = "codec2-dev-1.0.3.tar.gz"
+sha256 = "4a20f3032eb2dc073c73df6b252002817e920ae19991a5e497dd3eb6c24f9ec9"
+tag = "v1.0.3"
+tag_date = "2021-12-27"
+tag_date_source = "drowe67/codec2-dev tag v1.0.3 -> commit 199a9e13c7cfda099e3c7671bd34a8950c5a0152 (committer date 2021-12-27T19:15:43Z); GitHub release 'Codec2 1.0.3' published 2021-12-27 in drowe67/codec2-dev (the official repo at the time, homepage rowetel.com/codec2.html; drowe67/codec2 was created 2023-07-07 and has no v1.0.3 tag)"
+license = "LGPL-2.1-only"
+license_file = "COPYING"
+root = "codec2-dev-1.0.3"
+cstd = "gnu11"
+include_dirs = ["src"]
+defines = []
+libs = ["m"]
+link = "library"
+# interldpc.c (OFDM LDPC framing) calls these two helpers from freedv_api.c, which cannot be
+# compiled (it needs the generated codec2/version.h); they resolve to address 0.
+allow_undefined = ["freedv_unpack", "freedv_crc16_unpacked"]
+common_sources = []
+notes = "Float-only library (no fixed-point option upstream). src/codec2.h unconditionally includes <codec2/version.h>, which CMake generates from cmake/version.h.in and which does not ship, so codec2.c (top-level speech API), the freedv_*.c API files and reliable_text.c cannot be compiled; the speech program is the codec's analysis/synthesis/quantiser modules without codec2.c. newamp2.c (450 bit/s modes) is left out because its codebooks (codebooknewamp2*.c) are generated at build time and do not ship. Shipped generated codebooks (codebook*.c), LDPC matrices (H_*.c), golay and filter/pilot coefficient headers are data. phi0.c is script-generated code and is excluded; the ofdm program (OFDM modem + its LDPC FEC) uses upstream's hand-written phi0 via USE_ORIGINAL_PHI0; interldpc.c's two calls into freedv_api.c are bound to 0. modem_probe.c (Octave debug dump) is left out; modem_probe.h's inline no-op stubs are used. The COHPSK modem (cohpsk.c) is not included: it defines rx_filter_coh() as a C99 plain `inline` function with no external definition, so every image where the compiler does not inline it (O0, Os, Oz, clang-noinline) fails to link; gnu89 inline semantics would need -fgnu89-inline, which the manifest cannot express (cstd=gnu89 breaks C99 for-loop declarations elsewhere). kiss_fft.c/kiss_fftr.c are a copy of KISS FFT."
+tier = "purposeful"
+
+[[project.program]]
+name = "speech"
+sources = ["src/lpc.c", "src/nlp.c", "src/postfilter.c", "src/sine.c", "src/interp.c", "src/lsp.c", "src/mbest.c",
+           "src/newamp1.c", "src/phase.c", "src/quantise.c", "src/pack.c", "src/dump.c", "src/codec2_fft.c",
+           "src/kiss_fft.c", "src/kiss_fftr.c", "src/codebook.c", "src/codebookd.c", "src/codebookjvm.c",
+           "src/codebookge.c", "src/codebooknewamp1.c", "src/codebooknewamp1_energy.c"]
+related = ["kissfft"]
+[[project.program]]
+name = "fdmdv"
+sources = ["src/fdmdv.c", "src/codec2_fft.c", "src/kiss_fft.c", "src/kiss_fftr.c", "src/modem_stats.c"]
+related = ["kissfft"]
+[[project.program]]
+name = "ofdm"
+sources = ["src/ofdm.c", "src/ofdm_mode.c", "src/filter.c", "src/modem_stats.c", "src/kiss_fft.c",
+           "src/interldpc.c", "src/ldpc_codes.c", "src/mpdecode_core.c", "src/gp_interleaver.c",
+           "src/H_*.c", "src/HRA*.c"]
+defines = ["USE_ORIGINAL_PHI0"]
+related = ["kissfft"]
+[[project.program]]
+name = "fsk"
+sources = ["src/fsk.c", "src/fmfsk.c", "src/fm.c", "src/kiss_fft.c", "src/kiss_fftr.c", "src/modem_stats.c"]
+related = ["kissfft"]
+[[project.program]]
+name = "fec"
+sources = ["src/golay23.c", "src/varicode.c"]
+
+[[project]]
+name = "multimon-ng"
+summary = "Radio paging and signalling decoder"
+upstream = "https://github.com/EliasOenal/multimon-ng"
+url = "https://github.com/EliasOenal/multimon-ng/archive/refs/tags/1.1.9.tar.gz"
+archive = "multimon-ng-1.1.9.tar.gz"
+sha256 = "7426a599972eb2e22bdc9696531e6a9e3ee4f18949ed891cabe8fe9586a74854"
+tag = "1.1.9"
+tag_date = "2020-09-21"
+tag_date_source = "tag commit b8ea8ae05a6ab5f3733507c4016be44aaf7a3057 (committer date 2020-09-21T22:47:11Z); GitHub release 1.1.9 published 2020-09-21"
+license = "GPL-2.0-or-later"
+license_file = "COPYING"
+root = "multimon-ng-1.1.9"
+cstd = "gnu99"
+include_dirs = ["."]
+# Upstream CMake defines on a system without X11 or PulseAudio (CHARSET_UTF8, NO_X11,
+# DUMMY_AUDIO, MAX_VERBOSE_LEVEL=3), plus ONLY_RAW (the Windows/macOS qmake setting) so
+# unixinput.c does not fork sox. gen-ng uses its qmake value MAX_VERBOSE_LEVEL=1.
+defines = ["CHARSET_UTF8", "DUMMY_AUDIO", "ONLY_RAW"]
+libs = ["m"]
+link = "app"
+# demod_flex.c is left out (GCC 15 rejects it on this target, see notes); unixinput.c's
+# demodulator table still names its descriptor.
+# gen.c pipes its output through sox (pipe/fork/exec), which newlib does not provide.
+allow_undefined = ["demod_flex", "dup2", "execlp", "pipe", "waitpid"]
+common_sources = []
+notes = """Two upstream apps: multimon-ng (unixinput.c main with all demodulators and decoders \
+for POCSAG, AFSK/AX.25 HDLC, DTMF, ZVEI/CCIR/EEA/EIA selcall, EAS, FMS, CLIP, Morse, X10, \
+UFSK, HAPN, FSK9600) and gen-ng (gen.c test-signal generator). costabi.c/costabf.c are \
+cosine tables written by upstream's mkcostab.c generator; they are pure const data and \
+contain no code. Left out: demod_flex.c (FLEX pager decoder; passes `unsigned int *` where \
+`uint32_t *` is expected, which is `unsigned long *` on riscv32 newlib and an error under \
+GCC 15; it needs -fpermissive, which the manifest cannot express); BCHCode.c (only used by \
+demod_flex.c; its notice permits non-commercial use only, commercial use requires the \
+author's written permission); xdisplay.c and demod_display.c (X11); win32_*.c; \
+mkcostab.c (the table generator). Float-heavy: most demodulators use float filters \
+(filter.h) and costabf. multimon-ng is a fork of Thomas Sailer's multimon (his 1996-97 \
+copyright is on most demodulators and on hdlc.c)."""
+tier = "purposeful"
+related = ["multimon"]
+
+[[project.program]]
+name = "multimon-ng"
+sources = ["unixinput.c", "uart.c", "pocsag.c", "selcall.c", "hdlc.c", "demod_*.c", "costabi.c",
+           "costabf.c", "clip.c", "fms.c"]
+exclude = ["demod_flex.c", "demod_display.c"]
+defines = ["NO_X11", "MAX_VERBOSE_LEVEL=3"]
+
+[[project.program]]
+name = "gen-ng"
+sources = ["gen.c", "gen_dtmf.c", "gen_sin.c", "gen_zvei.c", "gen_hdlc.c", "gen_uart.c",
+           "gen_clipfsk.c", "costabi.c"]
+defines = ["MAX_VERBOSE_LEVEL=1"]
+
+[[project]]
+name = "rtl_433"
+summary = "ISM-band sensor signal decoders"
+upstream = "https://github.com/merbanan/rtl_433"
+url = "https://github.com/merbanan/rtl_433/archive/refs/tags/21.12.tar.gz"
+archive = "rtl_433-21.12.tar.gz"
+sha256 = "b362ef3410adec64aee7ad8e6d4d74875f1b3d59ef6fb4856e96adc03876dc65"
+tag = "21.12"
+tag_date = "2021-12-14"
+tag_date_source = "tag commit 5e44ab3eca0f44ff5fac96d3c22a470cd2f45097 (committer date 2021-12-14T15:44:03Z); GitHub release 21.12 published 2021-12-14"
+license = "GPL-2.0-or-later"
+license_file = "COPYING"
+root = "rtl_433-21.12"
+cstd = "gnu99"
+include_dirs = ["include"]
+# No generated header is needed: GIT_VERSION is optional (#ifdef in r_api.c, which is
+# left out anyway).
+defines = []
+libs = ["m"]
+link = "library"
+# term_ctl.c (terminal colours) needs <sys/ioctl.h>; access() is not in newlib.
+allow_undefined = ["access", "term_free", "term_get_columns", "term_has_color", "term_init",
+                   "term_ring_bell", "term_set_fg"]
+# Decoder support used by every device decoder (bit buffers, data model, decoder
+# utilities, CRC/checksum helpers, keyword option parsing used by flex.c, timeval helper
+# used by secplus_v1.c).
+common_sources = ["src/bitbuffer.c", "src/data.c", "src/abuf.c", "src/decoder_util.c", "src/util.c",
+                  "src/optparse.c", "src/compat_time.c"]
+notes = """Library build of the hardware-independent core: pulse detection and OOK/FSK \
+demodulation, data model and output formatting, and all 180 device decoders in five \
+alphabetical groups. Left out: mongoose.c (bundled Cesanta networking library) and \
+everything that includes it (r_api.c, rtl_433.c, http_server.c, data_tag.c, \
+output_mqtt.c, output_influx.c); jsmn.c (bundled JSON tokenizer, only used by those); \
+sdr.c and output_udp.c (<sys/socket.h>); term_ctl.c (<sys/ioctl.h>); write_sigrok.c \
+(fork/exec of sigrok-cli); src/getopt (MSVC only). Float use is moderate: baseband.c and \
+many decoders convert readings to float/double."""
+tier = "purposeful"
+
+[[project.program]]
+name = "demod"
+sources = ["src/baseband.c", "src/pulse_detect.c", "src/pulse_detect_fsk.c", "src/pulse_demod.c",
+           "src/pulse_analyzer.c", "src/rfraw.c", "src/r_util.c", "src/am_analyze.c", "src/samp_grab.c"]
+
+[[project.program]]
+name = "output"
+sources = ["src/output_file.c", "src/list.c", "src/confparse.c", "src/fileformat.c",
+           "src/compat_alarm.c", "src/compat_paths.c"]
+
+[[project.program]]
+name = "devices-a-c"
+sources = ["src/devices/[a-c]*.c"]
+
+[[project.program]]
+name = "devices-d-g"
+sources = ["src/devices/[d-g]*.c"]
+
+[[project.program]]
+name = "devices-h-m"
+sources = ["src/devices/[h-m]*.c"]
+
+[[project.program]]
+name = "devices-n-s"
+sources = ["src/devices/[n-s]*.c"]
+
+[[project.program]]
+name = "devices-t-z"
+sources = ["src/devices/[t-z]*.c"]
+
+[[project]]
+name = "rtklib"
+summary = "GNSS positioning library"
+upstream = "https://github.com/tomojitakasu/RTKLIB"
+url = "https://github.com/tomojitakasu/RTKLIB/archive/refs/tags/v2.4.3-b34.tar.gz"
+archive = "RTKLIB-2.4.3-b34.tar.gz"
+sha256 = "a9ce13293ef71b028036cb98a114b9bba96bdd439a0aeebca8e9c73156e461cf"
+tag = "v2.4.3-b34"
+tag_date = "2020-12-29"
+tag_date_source = "tag commit 180043ee24b6d2b168f98b64be15f69d50046b1a (committer date 2020-12-29T10:40:40Z); GitHub release v2.4.3-b34 published 2021-01-06"
+license = "BSD-2-Clause"
+license_file = "LICENSE.txt"
+root = "RTKLIB-2.4.3-b34"
+cstd = "gnu17"
+include_dirs = ["src"]
+# Constellation and frequency options of upstream's str2str/rtkrcv console makefiles
+# (TRACE left off).
+defines = ["ENAGLO", "ENAGAL", "ENAQZS", "ENACMP", "ENAIRN", "NFREQ=5", "NEXOBS=3"]
+libs = ["m"]
+link = "library"
+# rtkcmn.c (common maths, time, coordinate, CRC and bit-field routines) cannot be
+# compiled: it includes <dirent.h> on every non-WIN32 build and newlib's <sys/dirent.h>
+# is an #error. Its functions, plus the application hooks showmsg/mkdir, resolve to 0.
+allow_undefined = ["adjgpsweek", "antmodel", "antmodel_s", "bdt2gpst", "bdt2time", "chisqr", "code2freq",
+                   "code2idx", "code2obs", "covecef", "covenu", "cross3", "decode_word", "deg2dms",
+                   "dms2deg", "dops", "dot", "ecef2enu", "ecef2pos", "enu2ecef", "epoch2time", "expath",
+                   "eye", "filter", "geodist", "getbits", "getbitu", "getcodepri", "geterp", "gpst2bdt",
+                   "gpst2time", "gpst2utc", "gst2time", "imat", "ionmapf", "ionmodel", "ionppp", "lsq",
+                   "mat", "matcpy", "matinv", "matmul", "mkdir", "norm", "normv3", "obs2code", "pos2ecef",
+                   "prcopt_default", "readpcv", "reppath", "rtk_crc16", "rtk_crc24q", "rtk_crc32",
+                   "rtk_uncompress", "sat2freq", "satazel", "satexclude", "satid2no", "satno", "satno2id",
+                   "satsys", "screent", "searchpcv", "setbits", "setbitu", "showmsg", "solopt_default",
+                   "solve", "str2num", "str2time", "sunmoonpos", "testsnr", "tickget", "time2bdt",
+                   "time2doy", "time2epoch", "time2gpst", "time2str", "time_str", "timeadd", "timediff",
+                   "timeget", "trace", "traceb", "tracemat", "traceobs", "tracet", "tropmapf", "tropmodel",
+                   "utc2gmst", "utc2gpst", "xyz2enu", "zeros"]
+# SBAS message decoding is used by the positioning code and by the NVS and u-blox decoders.
+common_sources = ["src/sbas.c"]
+notes = """Library build in four groups: positioning (single point, RTK, PPP, LAMBDA \
+ambiguity resolution, broadcast/precise ephemerides, ionosphere, tides, TLE), receiver \
+raw-data decoders (src/rcvraw.c + src/rcv/*.c), RTCM 2/3 decode and RTCM 3 encode, and \
+file formats (RINEX, solution I/O, options, geoid, KML/GPX, GIS, download). Left out: \
+rtkcmn.c (<dirent.h>; its ~90 functions are bound to 0, so call sites into it are kept \
+but its own code is not in the corpus); stream.c (sockets, termios), rtksvr.c and \
+streamsvr.c (pthread functions are not declared by newlib's <pthread.h> for this target); \
+postpos.c and convrnx.c (driver code that links every group together; including them would \
+require binding symbols other groups define). Double-precision float throughout."""
+tier = "purposeful"
+
+[[project.program]]
+name = "pos"
+sources = ["src/pntpos.c", "src/ephemeris.c", "src/ionex.c", "src/ppp.c", "src/ppp_ar.c", "src/tides.c",
+           "src/rtkpos.c", "src/lambda.c", "src/preceph.c", "src/datum.c", "src/tle.c"]
+
+[[project.program]]
+name = "rcv"
+sources = ["src/rcvraw.c", "src/rcv/*.c"]
+
+[[project.program]]
+name = "rtcm"
+sources = ["src/rtcm.c", "src/rtcm2.c", "src/rtcm3.c", "src/rtcm3e.c"]
+
+[[project.program]]
+name = "fileio"
+sources = ["src/rinex.c", "src/solution.c", "src/geoid.c", "src/options.c", "src/gis.c", "src/convkml.c",
+           "src/convgpx.c", "src/download.c"]
+
+[[project]]
+name = "loramac-node"
+summary = "LoRaWAN MAC stack"
+upstream = "https://github.com/Lora-net/LoRaMac-node"
+url = "https://github.com/Lora-net/LoRaMac-node/archive/refs/tags/v4.6.0.tar.gz"
+archive = "LoRaMac-node-4.6.0.tar.gz"
+sha256 = "eda273eaaf7fbf8b6c95038178289e4bfb4e90ee1ddc41b33f8f92064c84cdc5"
+tag = "v4.6.0"
+tag_date = "2022-01-11"
+tag_date_source = "annotated tag v4.6.0 (tagger date 2022-01-11T12:38:32Z) on commit fe8247e2b84101fe701531a5f9ef14f035743af4 (committer date 2022-01-11T11:37:19Z); GitHub release v4.6.0 published 2022-01-11"
+license = "BSD-3-Clause (Revised BSD, Semtech; soft-se/aes.c Brian Gladman BSD-style; soft-se/cmac.c Lander Casado and Philippas Tsigas)"
+license_file = "LICENSE"
+root = "LoRaMac-node-4.6.0"
+cstd = "gnu11"
+# Generic board interface headers (src/boards/*.h) and the software secure element with
+# its shipped example identity (se-identity.h); no board-specific header is needed.
+include_dirs = ["src/mac", "src/mac/region", "src/system", "src/radio", "src/boards",
+                "src/peripherals/soft-se"]
+# All regions on, the CMake default channel plans, class B, software secure element
+# (the definitions src/mac/CMakeLists.txt passes).
+defines = ["REGION_AS923", "REGION_AU915", "REGION_CN470", "REGION_CN779", "REGION_EU433", "REGION_EU868",
+           "REGION_KR920", "REGION_IN865", "REGION_US915", "REGION_RU864",
+           "REGION_AS923_DEFAULT_CHANNEL_PLAN=CHANNEL_PLAN_GROUP_AS923_1",
+           "REGION_CN470_DEFAULT_CHANNEL_PLAN=CHANNEL_PLAN_20MHZ_TYPE_A",
+           "LORAMAC_CLASSB_ENABLED", "SOFT_SE"]
+libs = ["m"]
+link = "library"
+# Board, RTC and radio HAL entry points the integrator's board port supplies.
+allow_undefined = ["BoardCriticalSectionBegin", "BoardCriticalSectionEnd", "BoardGetUniqueId", "Radio",
+                   "RtcBkupRead", "RtcBkupWrite", "RtcGetCalendarTime", "RtcGetMinimumTimeout",
+                   "RtcGetTimerContext", "RtcGetTimerElapsedTime", "RtcGetTimerValue", "RtcMs2Tick",
+                   "RtcProcess", "RtcSetAlarm", "RtcSetTimerContext", "RtcStopAlarm",
+                   "RtcTempCompensation", "RtcTick2Ms"]
+common_sources = []
+notes = """Library build of the LoRaWAN MAC (LoRaMac.c, ADR, class B, commands, confirm queue, \
+crypto, parser, serializer), all regional parameter modules, the software secure element \
+(soft-se.c, soft-se-hal.c), the system timer and SysTime services (src/system/timer.c, \
+systime.c) and the board-independent helpers src/boards/mcu/utilities.c. The RTC, \
+board and radio driver entry points are bound to 0. soft-se/aes.c is a copy of Brian \
+Gladman's byte-oriented AES (1998-2008) and soft-se/cmac.c of the Lander Casado and \
+Philippas Tsigas AES-CMAC (2009). Left out: radio drivers, board ports, the LmHandler \
+application layer and apps. Almost entirely integer code (a few floor() calls in the \
+region and duty-cycle code)."""
+tier = "purposeful"
+
+[[project.program]]
+name = "mac"
+sources = ["src/mac/*.c", "src/mac/region/*.c", "src/peripherals/soft-se/*.c", "src/system/timer.c",
+           "src/system/systime.c", "src/boards/mcu/utilities.c"]
+related = ["gladman-aes", "aes-cmac-casado-tsigas"]

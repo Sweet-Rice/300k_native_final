@@ -1,0 +1,1013 @@
+# Programs manifest: larger, OS-dependent upstream C programs (games,
+# servers, an RTOS, tools), pinned and human-written.
+# Same format and rules as corpus/sources.toml (see that file's header and the
+# module docstring of scripts/build_corpus.py); built with corpus/profiles-extra.toml.
+#
+# Rules:
+#   * Only upstream releases, dated tarballs or specific commits from before 2022-06.
+#     `tag_date` is the committer date of the pinned commit (for a tag: of the commit the
+#     tag points to), or the upstream release date for projects without a VCS archive;
+#     `tag_date_source` says which.
+#   * Archives come only from the project's official location and must match `sha256`.
+#   * Archives are untrusted data, never built with upstream build systems; the only build
+#     knobs are `defines`, `include_dirs` and a program's `exclude` globs. No header or
+#     source file is written, copied, renamed or generated.
+#   * No code written by us goes into an image, and no machine-generated code.
+#   * Image stems are `<project>-<program>` (just `<program>` when it equals the project
+#     name) and must be unique across this manifest, corpus/sources.toml and
+#     corpus/sources-libraries.toml.
+#
+# Specific to this manifest (owner's decision): these programs need an operating system
+# or platform (sockets, threads, windowing, sound, directories, signals, mmap, process
+# control). Such functions, which newlib does not provide, are left undefined through
+# `allow_undefined` (bound to address 0). Where a source file cannot be compiled against
+# newlib's headers at all (a missing system header), the file is left out and the symbols
+# it would have defined are bound to 0 as well (as rtklib does in corpus/sources.toml); each
+# project's `notes` says which symbols are of which kind.
+#
+# `related` tags follow corpus/sources.toml (one thing has exactly one tag name).
+# Tag reused: zlib (corpus/sources-libraries.toml uses it; here for Info-ZIP's deflate/inflate, zlib's ancestors). New tags:
+# id-quake (the id Tech 2/3 code family: quake, quake2*, quake3*, rtcw share and derive common code),
+# contiki and uip (the two Contiki configurations; uIP is also widely vendored elsewhere),
+# mosquitto (broker and client library share 26 files), infozip (zip and unzip share files),
+# rt-thread.
+
+# === purposeful tier
+
+[[project]]
+name = "doom"
+summary = "DOOM game engine (linuxdoom 1.10)"
+upstream = "https://github.com/id-Software/DOOM"
+url = "https://github.com/id-Software/DOOM/archive/77735c3ff0772609e9c8d29e3ce2ab42ff54d20b.tar.gz"
+archive = "DOOM-77735c3ff0772609e9c8d29e3ce2ab42ff54d20b.tar.gz"
+sha256 = "1ee06d9ad8f6ade2b3cf917b2ffe7443bb4339eee58f71e081dd829fdd3ed1dc"
+tag = "77735c3ff0772609e9c8d29e3ce2ab42ff54d20b"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit 77735c3ff0772609e9c8d29e3ce2ab42ff54d20b (committer date 2012-01-31T21:57:38Z, GitHub API), the last commit before the 2024-01-16 'Add GPL information' commit; linuxdoom-1.10 itself was added by commit 4eb368a ('The DOOM sources as originally released on December 23, 1997')"
+license = "DOOM Source Code License (id Software Limited Use Software License Agreement; non-commercial, educational use)"
+license_file = "linuxdoom-1.10/DOOMLIC.TXT"
+license_note = "The pinned commit carries only DOOMLIC.TXT. id Software relicensed the DOOM source under GPL-2.0 in 1999 and the upstream repository added the GPL text in a 2024 commit, which is after the cutoff and not pinned."
+root = "DOOM-77735c3ff0772609e9c8d29e3ce2ab42ff54d20b"
+# gnu89: K&R-style declarations and implicit int/implicit function declarations throughout.
+cstd = "gnu89"
+include_dirs = ["linuxdoom-1.10"]
+# NORMALUNIX is from upstream's Makefile (-DNORMALUNIX -DLINUX). LINUX is not given: it makes
+# doomtype.h include <values.h>, which newlib lacks. _POSIX_SOURCE keeps newlib's <string.h>
+# from declaring its own strupr(), which conflicts with the one w_wad.c defines.
+defines = ["NORMALUNIX", "_POSIX_SOURCE"]
+libs = ["m"]
+link = "app"
+allow_undefined = ["I_FinishUpdate", "I_GetSfxLumpNum", "I_InitGraphics", "I_InitNetwork", "I_InitSound", "I_NetCmd",
+                   "I_PauseSong", "I_PlaySong", "I_ReadScreen", "I_RegisterSong", "I_ResumeSong", "I_SetChannels",
+                   "I_SetMusicVolume", "I_SetPalette", "I_ShutdownGraphics", "I_ShutdownMusic", "I_ShutdownSound",
+                   "I_SoundIsPlaying", "I_StartFrame", "I_StartSound", "I_StartTic", "I_StopSong", "I_StopSound",
+                   "I_SubmitSound", "I_UnRegisterSong", "I_UpdateNoBlit", "I_UpdateSoundParams", "sndserver_filename",
+                   "access", "mkdir", "usleep",
+                   "P_AimLineAttack", "P_AproxDistance", "P_BlockThingsIterator", "P_ChangeSector", "P_CheckPosition",
+                   "P_Init", "P_LineAttack", "P_LineOpening", "P_RadiusAttack", "P_SetThingPosition", "P_SetupLevel",
+                   "P_SlideMove", "P_TeleportMove", "P_TryMove", "P_UnsetThingPosition", "P_UseLines",
+                   "R_ExecuteSetViewSize", "R_Init", "R_PointInSubsector", "R_PointOnSegSide", "R_PointToAngle",
+                   "R_PointToAngle2", "R_PointToDist", "R_RenderPlayerView", "R_ScaleFromGlobalAngle", "R_SetViewSize",
+                   "V_CopyRect", "V_DrawBlock", "V_DrawPatch", "V_DrawPatchDirect", "V_DrawPatchFlipped", "V_Init",
+                   "V_MarkRect", "attackrange", "backsector", "basecolfunc", "bmaporgx", "bmaporgy", "ceilingline",
+                   "centerxfrac", "centery", "centeryfrac", "colfunc", "curline", "deathmatch_p", "deathmatchstarts",
+                   "detailshift", "drawsegs", "ds_p", "extralight", "finecosine", "fixedcolormap", "floatok",
+                   "frontsector", "fuzzcolfunc", "linedef", "lines", "linetarget", "nodes", "numlines", "numnodes",
+                   "numsectors", "numsides", "numspechit", "numsubsectors", "numvertexes", "openrange", "playerstarts",
+                   "projection", "rejectmatrix", "scalelight", "screens", "sectors", "segs", "setsizeneeded", "sidedef",
+                   "sides", "spanfunc", "spechit", "subsectors", "tmfloorz", "usegamma", "validcount", "vertexes",
+                   "viewangle", "viewangleoffset", "viewcos", "viewplayer", "viewsin", "viewx", "viewy", "viewz",
+                   "xtoviewangle", "zlight"]
+common_sources = []
+notes = """linuxdoom-1.10 with upstream's i_main.c (main): 52 of its 62 C files. Left out because they \
+cannot be compiled against newlib: i_video.c (X11, <sys/ipc.h>), i_sound.c (<sys/filio.h>/<sys/ioctl.h>), \
+i_net.c (<sys/socket.h>), and seven game files that include <values.h> unconditionally (m_bbox.c, \
+p_map.c, p_maputl.c, p_setup.c, r_bsp.c, r_main.c, v_video.c). allow_undefined (125): 28 platform \
+symbols of the three i_*.c files (27 I_* video/sound/music/network functions and sndserver_filename), \
+3 OS functions (access, mkdir, usleep) and 94 functions and variables defined by the seven <values.h> \
+files (P_*, R_*, V_* and their globals), so call sites into those files are kept but their own code is \
+not in the corpus. The ipx, sersrc (DOS drivers) and sndserv directories are left out. info.c/info.h \
+(state and thing tables) say they were 'generated by multigen utilitiy': pure data and an enum, and the \
+game cannot be compiled without them; tables.c holds the fixed-point trig tables (data). 32-bit-only code."""
+tier = "purposeful"
+
+[[project.program]]
+name = "doom"
+sources = ["linuxdoom-1.10/*.c"]
+exclude = ["linuxdoom-1.10/i_video.c", "linuxdoom-1.10/i_sound.c", "linuxdoom-1.10/i_net.c",
+           "linuxdoom-1.10/m_bbox.c", "linuxdoom-1.10/p_map.c", "linuxdoom-1.10/p_maputl.c",
+           "linuxdoom-1.10/p_setup.c", "linuxdoom-1.10/r_bsp.c", "linuxdoom-1.10/r_main.c",
+           "linuxdoom-1.10/v_video.c"]
+
+[[project]]
+name = "quake"
+summary = "Quake game engine (WinQuake, software-renderer front end)"
+upstream = "https://github.com/id-Software/Quake"
+url = "https://github.com/id-Software/Quake/archive/bf4ac424ce754894ac8f1dae6a3981954bc9852d.tar.gz"
+archive = "Quake-bf4ac424ce754894ac8f1dae6a3981954bc9852d.tar.gz"
+sha256 = "fb98e8c99740123f3fac830c1387584ec1f684db8908cbf42b7187d06d399013"
+tag = "bf4ac424ce754894ac8f1dae6a3981954bc9852d"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit bf4ac424ce754894ac8f1dae6a3981954bc9852d (committer date 2012-01-31T22:03:17Z, GitHub API), the head of the default branch; the sources were added by commit 0023db3 ('The Quake sources as originally release under the GPL license on December 21, 1999')"
+license = "GPL-2.0-or-later"
+license_file = "gnu.txt"
+root = "Quake-bf4ac424ce754894ac8f1dae6a3981954bc9852d"
+# gnu89: implicit function declarations and old-style code.
+cstd = "gnu89"
+include_dirs = ["WinQuake"]
+# BASE_CFLAGS of upstream's WinQuake/Makefile.linuxi386.
+defines = ["stricmp=strcasecmp"]
+libs = ["m"]
+link = "app"
+allow_undefined = ["CDAudio_Init", "CDAudio_Pause", "CDAudio_Play", "CDAudio_Resume", "CDAudio_Shutdown", "CDAudio_Update",
+                   "IN_Commands", "IN_Init", "IN_Move", "IN_Shutdown", "VID_Init", "VID_SetPalette", "VID_ShiftPalette",
+                   "VID_Shutdown", "VID_Update", "d_8to16table", "D_BeginDirectRect", "D_EndDirectRect", "isDedicated",
+                   "SNDDMA_GetDMAPos", "SNDDMA_Init", "SNDDMA_Shutdown", "SNDDMA_Submit",
+                   "UDP_AddrCompare", "UDP_AddrToString", "UDP_Broadcast", "UDP_CheckNewConnections", "UDP_CloseSocket",
+                   "UDP_Connect", "UDP_GetAddrFromName", "UDP_GetNameFromAddr", "UDP_GetSocketAddr", "UDP_GetSocketPort",
+                   "UDP_Init", "UDP_Listen", "UDP_OpenSocket", "UDP_Read", "UDP_SetSocketPort", "UDP_Shutdown",
+                   "UDP_StringToAddr", "UDP_Write", "inet_addr", "inet_ntoa",
+                   "D_DisableBackBufferAccess", "D_DrawParticle", "D_DrawSprite", "D_DrawSurfaces",
+                   "D_EnableBackBufferAccess", "D_EndParticles", "D_FlushCaches", "D_Init", "D_SetupFrame",
+                   "D_StartParticles", "D_TurnZOn", "D_UpdateRects", "D_ViewChanged", "D_WarpScreen", "R_AliasCheckBBox",
+                   "R_AliasDrawModel", "R_GenSkyTile", "R_GenSkyTile16", "R_InitSky", "R_RenderBmodelFace", "R_RenderFace",
+                   "R_RenderPoly", "R_SetSkyFrame", "R_SurfacePatch", "R_ZDrawSubmodelPolys", "c_faceclip", "intsintable",
+                   "r_amodels_drawn", "r_avertexnormals", "r_cache_thrash", "sintable", "view_clipplanes"]
+common_sources = []
+notes = """WinQuake: the C files of upstream's Linux X11 target (X11_OBJS in WinQuake/Makefile.linuxi386; id386 is 0 \
+off x86, so the C paths are used and no .s file is compiled): 51 of its 71 C files, plus sys_null.c. Left out because they cannot be \
+compiled against newlib: sys_linux.c and vid_x.c (<sys/ipc.h>, X11), cd_linux.c and snd_linux.c (<sys/ioctl.h>), \
+net_udp.c (<sys/socket.h>); upstream's sys_null.c ('null system driver to aid porting efforts') is compiled in place \
+of sys_linux.c and supplies main and the Sys_* functions. GREY AREA, left out because they cannot be LINKED: the 15 \
+software-rasteriser files that include d_local.h (d_edge, d_init, d_modech, d_part, d_polyse, d_scan, d_sky, d_sprite, \
+d_surf, d_zpoint, r_aclip, r_alias, r_draw, r_sky, nonintel). d_local.h defines variables (sadjust, tadjust, bbextents, \
+bbextentt, prealspandrawer) without `extern` and d_edge.c repeats r_main.c's screenwidth, which only links with common \
+symbols (-fcommon); current GCC and Clang default to -fno-common and the builder has no knob for it. These files \
+compile but any image holding one of them fails with multiple definitions. allow_undefined (75): 41 platform symbols \
+of the files that cannot be compiled (CDAudio_*, IN_*, VID_*, SNDDMA_*, UDP_*, D_Begin/EndDirectRect, d_8to16table, \
+isDedicated), 2 BSD-socket functions (inet_addr, inet_ntoa) and 32 functions and variables of the 15 rasteriser files. \
+QW (QuakeWorld client and server) is left out entirely for the same common-symbol reason (QW/client/screen.h defines \
+scr_skipupdate and block_drawing in every file; common.c and sv_ccmds.c both define gamedirfile), as are the OpenGL \
+renderer (gl_*.c, needs GL headers), the DOS/Windows/Sun drivers and all x86 assembly. 32-bit-only code."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "quake"
+sources = ["WinQuake/cl_demo.c", "WinQuake/cl_input.c", "WinQuake/cl_main.c", "WinQuake/cl_parse.c", "WinQuake/cl_tent.c", "WinQuake/chase.c", "WinQuake/cmd.c", "WinQuake/common.c", "WinQuake/console.c", "WinQuake/crc.c", "WinQuake/cvar.c", "WinQuake/draw.c", "WinQuake/d_fill.c", "WinQuake/d_vars.c", "WinQuake/host.c", "WinQuake/host_cmd.c", "WinQuake/keys.c", "WinQuake/menu.c", "WinQuake/mathlib.c", "WinQuake/model.c", "WinQuake/net_dgrm.c", "WinQuake/net_loop.c", "WinQuake/net_main.c", "WinQuake/net_vcr.c", "WinQuake/net_bsd.c", "WinQuake/pr_cmds.c", "WinQuake/pr_edict.c", "WinQuake/pr_exec.c", "WinQuake/r_bsp.c", "WinQuake/r_light.c", "WinQuake/r_efrag.c", "WinQuake/r_edge.c", "WinQuake/r_misc.c", "WinQuake/r_main.c", "WinQuake/r_sprite.c", "WinQuake/r_surf.c", "WinQuake/r_part.c", "WinQuake/r_vars.c", "WinQuake/screen.c", "WinQuake/sbar.c", "WinQuake/sv_main.c", "WinQuake/sv_phys.c", "WinQuake/sv_move.c", "WinQuake/sv_user.c", "WinQuake/zone.c", "WinQuake/view.c", "WinQuake/wad.c", "WinQuake/world.c", "WinQuake/sys_null.c", "WinQuake/snd_dma.c", "WinQuake/snd_mem.c", "WinQuake/snd_mix.c"]
+
+[[project]]
+name = "quake2"
+summary = "Quake II game engine (client, server, common code)"
+upstream = "https://github.com/id-Software/Quake-2"
+url = "https://github.com/id-Software/Quake-2/archive/372afde46e7defc9dd2d719a1732b8ace1fa096e.tar.gz"
+archive = "Quake-2-372afde46e7defc9dd2d719a1732b8ace1fa096e.tar.gz"
+sha256 = "465bd8bc40a9f0a2899aac3baa045f1c3449788283cf9e8a1b800f9b3ff3fa05"
+tag = "372afde46e7defc9dd2d719a1732b8ace1fa096e"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit 372afde46e7defc9dd2d719a1732b8ace1fa096e (committer date 2012-01-31T19:57:11Z, GitHub API), the only commit of the repository: 'The original Quake 2 sources as originally released under the GPL license on December 21, 2001.'"
+license = "GPL-2.0-or-later"
+license_file = "gnu.txt"
+root = "Quake-2-372afde46e7defc9dd2d719a1732b8ace1fa096e"
+# gnu89: implicit function declarations and old-style code.
+cstd = "gnu89"
+include_dirs = []
+# BASE_CFLAGS of upstream's linux/Makefile.i386.
+defines = ["stricmp=strcasecmp"]
+libs = ["m"]
+link = "app"
+allow_undefined = ["CDAudio_Init", "CDAudio_Play", "CDAudio_Shutdown", "CDAudio_Stop", "CDAudio_Update", "IN_Commands", "IN_Frame",
+    "IN_Init", "IN_Move", "IN_Shutdown", "NET_AdrToString", "NET_CompareAdr", "NET_CompareBaseAdr", "NET_Config",
+    "NET_GetPacket", "NET_Init", "NET_IsLocalAddress", "NET_SendPacket", "NET_Sleep", "NET_StringToAdr",
+    "SNDDMA_BeginPainting", "SNDDMA_GetDMAPos", "SNDDMA_Init", "SNDDMA_Shutdown", "SNDDMA_Submit", "VID_CheckChanges",
+    "VID_Init", "VID_Shutdown", "in_joystick", "re", "vid_fullscreen", "vid_gamma", "vid_ref", "viddef"]
+common_sources = []
+notes = """The quake2 executable of upstream's linux/Makefile.i386 (QUAKE2_OBJS): client/, qcommon/ and server/ plus \
+game/q_shared.c, game/m_flash.c, linux/vid_menu.c and linux/glob.c. Upstream's null/sys_null.c is compiled in place \
+of linux/sys_linux.c and supplies main and the Sys_* functions. Left out because they cannot be compiled against \
+newlib: linux/sys_linux.c (<sys/ipc.h>), vid_so.c (<dlfcn.h>), cd_linux.c and snd_linux.c (<sys/ioctl.h>), \
+net_udp.c (<sys/socket.h>), q_shlinux.c (<dirent.h> is an #error in newlib). Also left out: client/x86.c (x86 inline \
+assembly), server/sv_null.c (stub for client-only builds), snd_mixa.s, and the win32, irix, solaris and rhapsody \
+drivers. allow_undefined (34): platform functions and variables of the files that cannot be compiled (CD audio, \
+input, sound device, UDP networking, video and renderer-module loading). The game module and the software renderer, \
+separate shared objects upstream, are the projects quake2-game and quake2-ref-soft (same archive; a project's \
+allow_undefined list applies to all of its programs, and the engine defines symbols the renderer must leave \
+undefined). client/anorms.h is a shipped constant table. 32-bit-only code."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "engine"
+sources = ["client/*.c", "qcommon/*.c", "server/*.c", "game/q_shared.c", "game/m_flash.c", "linux/vid_menu.c",
+           "linux/glob.c", "null/sys_null.c"]
+exclude = ["client/x86.c", "server/sv_null.c"]
+[[project]]
+name = "quake2-game"
+summary = "Quake II game module (monsters, items, weapons, game rules)"
+upstream = "https://github.com/id-Software/Quake-2"
+url = "https://github.com/id-Software/Quake-2/archive/372afde46e7defc9dd2d719a1732b8ace1fa096e.tar.gz"
+archive = "Quake-2-372afde46e7defc9dd2d719a1732b8ace1fa096e.tar.gz"
+sha256 = "465bd8bc40a9f0a2899aac3baa045f1c3449788283cf9e8a1b800f9b3ff3fa05"
+tag = "372afde46e7defc9dd2d719a1732b8ace1fa096e"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit 372afde46e7defc9dd2d719a1732b8ace1fa096e (committer date 2012-01-31T19:57:11Z, GitHub API), the only commit of the repository: 'The original Quake 2 sources as originally released under the GPL license on December 21, 2001.'"
+license = "GPL-2.0-or-later"
+license_file = "gnu.txt"
+root = "Quake-2-372afde46e7defc9dd2d719a1732b8ace1fa096e"
+# gnu89: implicit function declarations and old-style code.
+cstd = "gnu89"
+include_dirs = []
+# BASE_CFLAGS of upstream's linux/Makefile.i386.
+defines = ["stricmp=strcasecmp"]
+libs = ["m"]
+link = "library"
+allow_undefined = ["Add_Ammo", "ArmorIndex", "Drop_Item", "FindItem", "FindItemByClassname", "GetItemByIndex", "InitItems",
+    "PowerArmorType", "PrecacheItem", "SP_item_health", "SP_item_health_large", "SP_item_health_mega",
+    "SP_item_health_small", "SetItemNames", "SetRespawn", "SpawnItem", "Touch_Item", "itemlist"]
+common_sources = []
+notes = """The game module (GAME_OBJS of linux/Makefile.i386: game/*.c, entry GetGameAPI), a shared object upstream, \
+linked here as a library. Left out: game/g_items.c, which cannot be compiled (it declares jacket_armor_index, \
+combat_armor_index, body_armor_index and power_screen_index/power_shield_index `static` after g_local.h declared \
+them extern, an error for GCC 15 and Clang 19); its 18 functions and variables are the allow_undefined list. \
+game/q_shared.c and game/m_flash.c are also in the quake2 project's engine image. ctf/ (a modified copy of game/) \
+is left out. 32-bit-only code."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "quake2-game"
+sources = ["game/*.c"]
+exclude = ["game/g_items.c"]
+[[project]]
+name = "quake2-ref-soft"
+summary = "Quake II software renderer"
+upstream = "https://github.com/id-Software/Quake-2"
+url = "https://github.com/id-Software/Quake-2/archive/372afde46e7defc9dd2d719a1732b8ace1fa096e.tar.gz"
+archive = "Quake-2-372afde46e7defc9dd2d719a1732b8ace1fa096e.tar.gz"
+sha256 = "465bd8bc40a9f0a2899aac3baa045f1c3449788283cf9e8a1b800f9b3ff3fa05"
+tag = "372afde46e7defc9dd2d719a1732b8ace1fa096e"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit 372afde46e7defc9dd2d719a1732b8ace1fa096e (committer date 2012-01-31T19:57:11Z, GitHub API), the only commit of the repository: 'The original Quake 2 sources as originally released under the GPL license on December 21, 2001.'"
+license = "GPL-2.0-or-later"
+license_file = "gnu.txt"
+root = "Quake-2-372afde46e7defc9dd2d719a1732b8ace1fa096e"
+# gnu89: implicit function declarations and old-style code.
+cstd = "gnu89"
+include_dirs = []
+# BASE_CFLAGS of upstream's linux/Makefile.i386.
+defines = ["stricmp=strcasecmp"]
+libs = ["m"]
+link = "library"
+allow_undefined = ["Hunk_Alloc", "Hunk_Begin", "Hunk_End", "Hunk_Free", "Sys_Milliseconds", "Sys_Mkdir", "SWimp_AppActivate",
+    "SWimp_EndFrame", "SWimp_Init", "SWimp_SetMode", "SWimp_SetPalette", "SWimp_Shutdown"]
+common_sources = []
+notes = """The software renderer module (REF_SOFT_OBJS of linux/Makefile.i386: ref_soft/*.c plus game/q_shared.c and \
+linux/glob.c, entry GetRefAPI), a shared object upstream, linked here as a library; C paths only (no .s/.asm file). \
+Left out because they cannot be compiled against newlib: linux/q_shlinux.c (<dirent.h>) and the rw_x11.c, \
+rw_svgalib.c, rw_in_svgalib.c window-system back ends. allow_undefined (12): Hunk_* and Sys_* of q_shlinux.c (6) and \
+the SWimp_* back-end functions (6). ref_gl (needs GL headers) is left out. ref_soft/anorms.h, adivtab.h and \
+rand1k.h are shipped constant tables. game/q_shared.c and linux/glob.c are also in the quake2 engine image. \
+32-bit-only code."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "quake2-ref-soft"
+sources = ["ref_soft/*.c", "game/q_shared.c", "linux/glob.c"]
+[[project]]
+name = "quake3"
+summary = "Quake III Arena engine (client, server, common code, VM interpreter)"
+upstream = "https://github.com/id-Software/Quake-III-Arena"
+url = "https://github.com/id-Software/Quake-III-Arena/archive/dbe4ddb10315479fc00086f08e25d968b4b43c49.tar.gz"
+archive = "Quake-III-Arena-dbe4ddb10315479fc00086f08e25d968b4b43c49.tar.gz"
+sha256 = "47909c23bb4a63b92dbe98bbabd5e98e66c0038493b0d1fa62ceabff388baecc"
+tag = "dbe4ddb10315479fc00086f08e25d968b4b43c49"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit dbe4ddb10315479fc00086f08e25d968b4b43c49 (committer date 2012-01-31T19:41:34Z, GitHub API), the only commit of the repository: 'The Quake III Arena sources as originally released under the GPL license on August 20, 2005.'"
+license = "GPL-2.0-or-later"
+license_file = "COPYING.txt"
+root = "Quake-III-Arena-dbe4ddb10315479fc00086f08e25d968b4b43c49"
+# gnu89: botlib's `__inline` functions need GNU89 inline semantics (C99 inline leaves them undefined at -O0).
+cstd = "gnu89"
+include_dirs = []
+# __linux__: code/game/q_shared.h has no generic platform; it defines ID_INLINE, CPUSTRING and the
+# byte-order helpers only inside its _WIN32, MACOS_X, __MACOS__, __linux__ and __FreeBSD__ blocks. The
+# __linux__ block is the portable one ("linux-other" when no known CPU macro is set).
+defines = ["__linux__"]
+libs = ["m"]
+link = "library"
+allow_undefined = ["Com_AppendCDKey", "Com_BeginRedirect", "Com_DPrintf", "Com_EndRedirect", "Com_Error", "Com_EventLoop", "Com_Filter",
+    "Com_FilterPath", "Com_HashKey", "Com_Milliseconds", "Com_Printf", "Com_ReadCDKey", "Com_RealTime", "Com_SafeMode",
+    "Com_StartupVariable", "Com_TouchMemory", "CopyString", "Field_Clear", "Field_CompleteCommand", "GetBotLibAPI",
+    "GetRefAPI", "Hunk_Alloc", "Hunk_AllocateTempMemory", "Hunk_CheckMark", "Hunk_Clear", "Hunk_ClearTempMemory",
+    "Hunk_ClearToMark", "Hunk_FreeTempMemory", "Hunk_MemoryRemaining", "Hunk_SetMark", "Info_Print", "NET_Sleep",
+    "Q_acos", "SNDDMA_BeginPainting", "SNDDMA_GetDMAPos", "SNDDMA_Init", "SNDDMA_Shutdown", "SNDDMA_Submit", "S_Malloc",
+    "Snd_Memset", "Sys_BeginProfiling", "Sys_BeginStreamedFile", "Sys_CheckCD", "Sys_DefaultCDPath",
+    "Sys_DefaultHomePath", "Sys_DefaultInstallPath", "Sys_EndStreamedFile", "Sys_FreeFileList", "Sys_GetClipboardData",
+    "Sys_IsLANAddress", "Sys_ListFiles", "Sys_LoadDll", "Sys_LowPhysicalMemory", "Sys_Milliseconds", "Sys_Mkdir",
+    "Sys_SendPacket", "Sys_ShowIP", "Sys_SnapVector", "Sys_StreamSeek", "Sys_StreamedRead", "Sys_StringToAdr",
+    "Sys_UnloadDll", "VM_CallCompiled", "VM_Compile", "Z_AvailableMemory", "Z_Free", "Z_Malloc", "Z_TagMalloc",
+    "cl_cdkey", "cl_paused", "com_cl_running", "com_dedicated", "com_developer", "com_errorEntered", "com_frameTime",
+    "com_fullyInitialized", "com_journal", "com_journalDataFile", "com_speeds", "com_sv_running", "com_timescale",
+    "com_version", "demo_protocols", "glConfig", "sv_paused", "time_backend", "time_frontend", "time_game",
+    "unzClose", "unzCloseCurrentFile", "unzGetCurrentFileInfo", "unzGetCurrentFileInfoPosition", "unzGetGlobalInfo",
+    "unzGoToFirstFile", "unzGoToNextFile", "unzOpen", "unzOpenCurrentFile", "unzReOpen", "unzReadCurrentFile",
+    "unzSetCurrentFileInfoPosition", "unztell"]
+common_sources = []
+notes = """The engine part of the quake3 executable (Q3OBJ in code/unix/Makefile): code/client, code/server and code/qcommon \
+(collision, command/cvar system, virtual file system, Huffman coder, network channel, VM loader and bytecode \
+interpreter) plus game/q_shared.c, game/q_math.c and unix/linux_common.c; no main (library link). GREY AREA: \
+-D__linux__ selects upstream's Linux configuration (see the comment on `defines`); the code is otherwise compiled \
+against newlib. Left out because they cannot be compiled against newlib: qcommon/common.c (<netinet/in.h>; it holds \
+Com_*, the Hunk_*/Z_* allocators and the com_* cvars, so call sites into it are kept but its own code is not in the \
+corpus), unix/unix_main.c (<sys/ipc.h>), unix_net.c (<sys/socket.h>), unix_shared.c (<dirent.h>), linux_snd.c \
+(<sys/ioctl.h>), linux_glimp.c, linux_joystick.c, and the whole renderer plus linux_qgl.c and linux_signals.c \
+(<GL/gl.h>); qcommon/vm_x86.c and vm_ppc*.c (x86/PowerPC JIT compilers), server/sv_rankings.c (needs a rankings SDK \
+header that is not in the archive; not built upstream either). Left out as vendored third-party code: \
+qcommon/unzip.c (minizip with a copy of zlib's inflate), code/jpeg-6 (IJG libjpeg), code/ft2 (FreeType). Also left \
+out: code/splines (C++), bspc, the win32/macosx/null drivers, and the lcc, q3asm, q3map, q3radiant, common and libs \
+tool trees. allow_undefined (101): 54 functions and variables of common.c, 29 platform functions (Sys_*, NET_Sleep, \
+SNDDMA_*, Snd_Memset), 13 unz* functions of unzip.c, and 5 others defined by files that are left out (GetRefAPI and \
+glConfig of the renderer, GetBotLibAPI of botlib, VM_Compile/VM_CallCompiled of the JIT). botlib and the game, cgame and UI modules are the projects quake3-botlib and quake3-game (same archive). \
+qcommon/md4.c is RSA's reference MD4."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "engine"
+sources = ["code/qcommon/*.c", "code/server/*.c", "code/client/*.c", "code/game/q_shared.c", "code/game/q_math.c",
+           "code/unix/linux_common.c"]
+exclude = ["code/qcommon/common.c", "code/qcommon/unzip.c", "code/qcommon/vm_x86.c", "code/qcommon/vm_ppc.c",
+           "code/qcommon/vm_ppc_new.c", "code/server/sv_rankings.c"]
+[[project]]
+name = "quake3-botlib"
+summary = "Quake III Arena bot library (area awareness system, bot AI, script parser)"
+upstream = "https://github.com/id-Software/Quake-III-Arena"
+url = "https://github.com/id-Software/Quake-III-Arena/archive/dbe4ddb10315479fc00086f08e25d968b4b43c49.tar.gz"
+archive = "Quake-III-Arena-dbe4ddb10315479fc00086f08e25d968b4b43c49.tar.gz"
+sha256 = "47909c23bb4a63b92dbe98bbabd5e98e66c0038493b0d1fa62ceabff388baecc"
+tag = "dbe4ddb10315479fc00086f08e25d968b4b43c49"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit dbe4ddb10315479fc00086f08e25d968b4b43c49 (committer date 2012-01-31T19:41:34Z, GitHub API), the only commit of the repository: 'The Quake III Arena sources as originally released under the GPL license on August 20, 2005.'"
+license = "GPL-2.0-or-later"
+license_file = "COPYING.txt"
+root = "Quake-III-Arena-dbe4ddb10315479fc00086f08e25d968b4b43c49"
+# gnu89: botlib's `__inline` functions need GNU89 inline semantics (C99 inline leaves them undefined at -O0).
+cstd = "gnu89"
+include_dirs = []
+# __linux__: code/game/q_shared.h has no generic platform; it defines ID_INLINE, CPUSTRING and the
+# byte-order helpers only inside its _WIN32, MACOS_X, __MACOS__, __linux__ and __FreeBSD__ blocks. The
+# __linux__ block is the portable one ("linux-other" when no known CPU macro is set).
+defines = ["__linux__", "BOTLIB"]
+libs = ["m"]
+link = "library"
+allow_undefined = ["Com_Error", "Com_Memcpy", "Com_Memset", "Com_Printf"]
+common_sources = []
+notes = """code/botlib (upstream's botlib static library, built with -DBOTLIB: DO_BOT_CC in code/unix/Makefile) plus \
+game/q_shared.c and game/q_math.c, which are also in the quake3 and quake3-game images; entry GetBotLibAPI. \
+-D__linux__ as for the quake3 project. allow_undefined (4): Com_Error and Com_Printf of qcommon/common.c (which \
+cannot be compiled, see quake3) and Com_Memcpy/Com_Memset of unix/linux_common.c, which belongs to the engine image."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "quake3-botlib"
+sources = ["code/botlib/*.c", "code/game/q_shared.c", "code/game/q_math.c"]
+[[project]]
+name = "quake3-game"
+summary = "Quake III Arena game, client-game and menu modules"
+upstream = "https://github.com/id-Software/Quake-III-Arena"
+url = "https://github.com/id-Software/Quake-III-Arena/archive/dbe4ddb10315479fc00086f08e25d968b4b43c49.tar.gz"
+archive = "Quake-III-Arena-dbe4ddb10315479fc00086f08e25d968b4b43c49.tar.gz"
+sha256 = "47909c23bb4a63b92dbe98bbabd5e98e66c0038493b0d1fa62ceabff388baecc"
+tag = "dbe4ddb10315479fc00086f08e25d968b4b43c49"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit dbe4ddb10315479fc00086f08e25d968b4b43c49 (committer date 2012-01-31T19:41:34Z, GitHub API), the only commit of the repository: 'The Quake III Arena sources as originally released under the GPL license on August 20, 2005.'"
+license = "GPL-2.0-or-later"
+license_file = "COPYING.txt"
+root = "Quake-III-Arena-dbe4ddb10315479fc00086f08e25d968b4b43c49"
+# gnu89: botlib's `__inline` functions need GNU89 inline semantics (C99 inline leaves them undefined at -O0).
+cstd = "gnu89"
+include_dirs = []
+# __linux__: code/game/q_shared.h has no generic platform; it defines ID_INLINE, CPUSTRING and the
+# byte-order helpers only inside its _WIN32, MACOS_X, __MACOS__, __linux__ and __FreeBSD__ blocks. The
+# __linux__ block is the portable one ("linux-other" when no known CPU macro is set).
+defines = ["__linux__"]
+libs = ["m"]
+link = "library"
+allow_undefined = []
+common_sources = ["code/game/q_shared.c", "code/game/q_math.c"]
+notes = """The four game-side modules, native (shared-object) form, each with game/q_shared.c and game/q_math.c (role \
+common) and its own *_syscalls.c trap layer, file lists from code/unix/Makefile: game (Q3GOBJ: server-side game \
+rules and bot AI, code/game), cgame (Q3CGOBJ: client-side game, code/cgame plus game/bg_misc.c, bg_pmove.c, \
+bg_slidemove.c), q3-ui (Q3UIOBJ: Quake III menus, code/q3_ui plus ui/ui_syscalls.c and bg_misc.c) and ta-ui \
+(MPUIOBJ: the Team Arena menu system, code/ui plus bg_misc.c, built with -DMISSIONPACK as upstream does). The \
+bg_*.c files are shared between programs as listed. Left out, as upstream does: game/bg_lib.c (libc replacement for \
+the bytecode VM build), game/g_rankings.c and q3_ui/ui_login.c, ui_rankings.c, ui_rankstatus.c, ui_signup.c, \
+ui_specifyleague.c, ui_spreset.c (need a rankings SDK that is not in the archive), cgame/cg_newdraw.c (Team Arena \
+only) and cgame/cg_particles.c. -D__linux__ as for the quake3 project. No allow_undefined."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "game"
+sources = ["code/game/*.c"]
+exclude = ["code/game/bg_lib.c", "code/game/g_rankings.c", "code/game/q_shared.c", "code/game/q_math.c"]
+
+[[project.program]]
+name = "cgame"
+sources = ["code/cgame/*.c", "code/game/bg_misc.c", "code/game/bg_pmove.c", "code/game/bg_slidemove.c"]
+exclude = ["code/cgame/cg_newdraw.c", "code/cgame/cg_particles.c"]
+
+[[project.program]]
+name = "q3-ui"
+sources = ["code/q3_ui/*.c", "code/ui/ui_syscalls.c", "code/game/bg_misc.c"]
+exclude = ["code/q3_ui/ui_login.c", "code/q3_ui/ui_rankings.c", "code/q3_ui/ui_rankstatus.c", "code/q3_ui/ui_signup.c",
+           "code/q3_ui/ui_specifyleague.c", "code/q3_ui/ui_spreset.c"]
+
+[[project.program]]
+name = "ta-ui"
+sources = ["code/ui/*.c", "code/game/bg_misc.c"]
+defines = ["MISSIONPACK"]
+[[project]]
+name = "chibicc"
+summary = "Small C11 compiler (x86-64 code generator)"
+upstream = "https://github.com/rui314/chibicc"
+url = "https://github.com/rui314/chibicc/archive/90d1f7f199cc55b13c7fdb5839d1409806633fdb.tar.gz"
+archive = "chibicc-90d1f7f199cc55b13c7fdb5839d1409806633fdb.tar.gz"
+sha256 = "cadb44e82354002000f6d2bbf41d3155f47a9b3e9abd50a309fdcd9b5ef791e0"
+tag = "90d1f7f199cc55b13c7fdb5839d1409806633fdb"
+tag_date = "2020-12-07"
+tag_date_source = "no tags or releases upstream; commit 90d1f7f199cc55b13c7fdb5839d1409806633fdb (committer date 2020-12-07T03:00:06Z, author date 2020-12-07T02:50:43Z, GitHub API), the head of the default branch"
+license = "MIT"
+license_file = "LICENSE"
+root = "chibicc-90d1f7f199cc55b13c7fdb5839d1409806633fdb"
+cstd = "gnu17"
+include_dirs = ["."]
+defines = []
+libs = []
+link = "app"
+allow_undefined = ["basename", "dirname", "execvp", "glob", "globfree"]
+common_sources = []
+notes = "The whole compiler driver: the nine C files at the top of the archive (tokenizer, preprocessor, parser, type checker, x86-64 assembly code generator, driver main.c). The code generator emits x86-64 assembly as text; no assembly is compiled here. allow_undefined (5): POSIX functions newlib does not provide for this target (execvp for running cc1/as/ld, glob/globfree, basename/dirname). test/ and include/ (the compiler's own freestanding headers) are left out. unicode.c holds hand-listed Unicode range tables (data)."
+tier = "purposeful"
+
+[[project.program]]
+name = "chibicc"
+sources = ["*.c"]
+
+[[project]]
+name = "redis"
+summary = "Redis in-memory data store: core data structures (partial)"
+upstream = "https://redis.io/"
+url = "https://download.redis.io/releases/redis-6.2.7.tar.gz"
+archive = "redis-6.2.7.tar.gz"
+sha256 = "b7a79cc3b46d3c6eb52fa37dde34a4a60824079ebdfb3abfbbfa035947c55319"
+tag = "6.2.7"
+tag_date = "2022-04-27"
+tag_date_source = "github.com/redis/redis lightweight tag 6.2.7 -> commit e6f67092f8d4d81761a60c46011d1ff1dc3c2628 (committer date 2022-04-27T13:31:52Z); GitHub release published 2022-04-27T13:33:37Z; the download.redis.io tarball's sha256 matches the entry for redis-6.2.7.tar.gz in github.com/redis/redis-hashes, and its files are dated 2022-04-27"
+license = "BSD-3-Clause"
+license_file = "COPYING"
+root = "redis-6.2.7"
+cstd = "gnu17"
+include_dirs = ["src"]
+defines = []
+libs = ["m"]
+link = "library"
+allow_undefined = ["__atomic_fetch_add_4", "__atomic_fetch_sub_4", "__atomic_load_4", "_serverAssert", "getcwd"]
+common_sources = []
+notes = """PARTIAL: only the 24 files of src/ that do not include server.h, linked as a library: adlist, dict, sds, \
+quicklist, ziplist, zipmap, listpack, intset, rax (radix tree), zmalloc, util, geohash, lzf_c/lzf_d (the bundled \
+LibLZF), sha1, sha256, siphash, mt19937-64, pqsort, rand, crcspeed, endianconv, localtime. The server itself cannot \
+be compiled against newlib: server.h, included by 50 of the 81 redis-server source files, needs <syslog.h>, \
+<netinet/in.h> and <sys/socket.h>; ae.c needs <poll.h>, anet.c <sys/socket.h>, memtest.c <sys/termios.h>, and \
+monotonic.c gets no clock_gettime declaration. Also left out: release.c (needs release.h, written at build time by \
+mkreleasehdr.sh), crc64.c (contains pycrc-generated functions), setproctitle.c and setcpuaffinity.c (empty on this \
+target), and all of deps/ (jemalloc, hiredis, linenoise, hdr_histogram and the vendored Lua 5.1). allow_undefined \
+(5): three libatomic functions (RV32 without the A extension; zmalloc.c's atomic counters), _serverAssert (debug.c, \
+which cannot be compiled) and getcwd."""
+tier = "purposeful"
+
+[[project.program]]
+name = "redis"
+sources = ["src/adlist.c", "src/crcspeed.c", "src/dict.c", "src/endianconv.c", "src/geohash.c", "src/geohash_helper.c",
+           "src/intset.c", "src/listpack.c", "src/localtime.c", "src/lzf_c.c", "src/lzf_d.c", "src/mt19937-64.c",
+           "src/pqsort.c", "src/quicklist.c", "src/rand.c", "src/rax.c", "src/sds.c", "src/sha1.c", "src/sha256.c",
+           "src/siphash.c", "src/util.c", "src/ziplist.c", "src/zipmap.c", "src/zmalloc.c"]
+
+[[project]]
+name = "mosquitto"
+summary = "MQTT broker"
+upstream = "https://mosquitto.org/"
+url = "https://mosquitto.org/files/source/mosquitto-2.0.14.tar.gz"
+archive = "mosquitto-2.0.14.tar.gz"
+sha256 = "d0dde8fdb12caf6e2426b4f28081919a2fce3448773bdb8af0d3cd5fe5776925"
+tag = "v2.0.14"
+tag_date = "2021-11-17"
+tag_date_source = "github.com/eclipse/mosquitto annotated tag v2.0.14 (tagger 2021-11-17T10:25:00Z) -> commit fd0e39846023af89c09f03b460528f9768720785 (committer date 2021-11-17T00:28:24Z); the mosquitto.org tarball's ChangeLog.txt says '2.0.14 - 2021-11-17' and its files are dated 2021-11-16"
+license = "EPL-2.0 OR BSD-3-Clause (Eclipse Distribution License 1.0)"
+license_file = "LICENSE.txt"
+root = "mosquitto-2.0.14"
+cstd = "gnu17"
+include_dirs = [".", "include", "lib", "src", "deps"]
+# BROKER_CFLAGS/BROKER_CPPFLAGS of upstream's config.mk for the options that need no external library
+# (no TLS/OpenSSL, websockets, cJSON control topic, systemd, epoll or TCP wrappers).
+defines = ["WITH_BROKER", "VERSION=\"2.0.14\"", "WITH_BRIDGE", "WITH_PERSISTENCE", "WITH_SYS_TREE", "WITH_MEMORY_TRACKING"]
+libs = ["m"]
+link = "app"
+allow_undefined = ["getegid", "geteuid", "getpwnam", "initgroups", "setgid", "setsid", "setuid", "umask",
+                   "bridge__cleanup", "bridge__on_connect", "bridge__start_all", "config__cleanup", "config__init",
+                   "config__parse_args", "do_disconnect", "log__close", "log__init", "log__printf", "mosquitto_acl_check",
+                   "mosquitto_callback_register", "mosquitto_callback_unregister", "mosquitto_main_loop",
+                   "mosquitto_security_auth_continue", "mosquitto_security_auth_start", "mosquitto_security_init",
+                   "mosquitto_security_module_cleanup", "mosquitto_security_module_init", "mosquitto_unpwd_check",
+                   "mux_poll__add_in", "mux_poll__add_out", "mux_poll__cleanup", "mux_poll__delete", "mux_poll__handle",
+                   "mux_poll__init", "mux_poll__remove_out", "net__broker_cleanup", "net__broker_init", "net__read",
+                   "net__socket_close", "net__socket_get_address", "net__socket_listen", "net__write", "persist__backup",
+                   "persist__restore", "plugin__handle_disconnect", "plugin__handle_message"]
+common_sources = []
+notes = """The mosquitto broker: 60 of the 76 objects of src/Makefile's OBJS (34 files of src/ including \
+mosquitto.c with main, and the lib/ files the broker shares with the client library, compiled with -DWITH_BROKER). \
+config.h is hand-written and in the archive. Left out because they cannot be compiled against newlib: src/net.c, \
+bridge.c and lib/net_mosq.c (<netdb.h>), loop.c (<sys/socket.h>), mux_poll.c (<poll.h>), logging.c (<syslog.h>), \
+conf.c and conf_includedir.c (<dirent.h> is an #error in newlib), plugin.c and security.c (<dlfcn.h>), \
+password_mosq.c (<sys/termios.h>) and the five persist_*.c files (<arpa/inet.h>). allow_undefined (46): 8 POSIX \
+process/user functions (getegid, geteuid, getpwnam, initgroups, setgid, setsid, setuid, umask) and 38 functions \
+defined by those 16 files (sockets, poll loop, bridge, config parser, logging, plugin/security loading, \
+persistence). Left out as upstream's default object list does: plugin_debug.c, plugin_defer.c (example plugins). \
+apps/, client/, plugins/ and the C++ wrapper are left out; deps/uthash.h and utlist.h (third-party macro headers) \
+are included by the sources. The client library is the project libmosquitto (same archive)."""
+tier = "purposeful"
+related = ["mosquitto"]
+
+[[project.program]]
+name = "broker"
+sources = ["src/mosquitto.c", "lib/alias_mosq.c", "src/bridge_topic.c", "src/context.c", "src/control.c",
+           "src/database.c", "src/handle_auth.c", "src/handle_connack.c", "src/handle_connect.c",
+           "src/handle_disconnect.c", "lib/handle_ping.c", "lib/handle_pubackcomp.c", "src/handle_publish.c",
+           "lib/handle_pubrec.c", "lib/handle_pubrel.c", "lib/handle_suback.c", "src/handle_subscribe.c",
+           "lib/handle_unsuback.c", "src/handle_unsubscribe.c", "src/keepalive.c", "lib/memory_mosq.c",
+           "src/memory_public.c", "lib/misc_mosq.c", "src/mux.c", "src/mux_epoll.c", "lib/net_mosq_ocsp.c",
+           "lib/packet_datatypes.c", "lib/packet_mosq.c", "src/property_broker.c", "lib/property_mosq.c",
+           "src/plugin_public.c", "src/read_handle.c", "src/retain.c", "src/security_default.c",
+           "src/send_auth.c", "src/send_connack.c", "lib/send_connect.c", "lib/send_disconnect.c",
+           "lib/send_mosq.c", "lib/send_publish.c", "src/send_suback.c", "lib/send_subscribe.c",
+           "src/send_unsuback.c", "lib/send_unsubscribe.c", "src/service.c", "src/session_expiry.c",
+           "src/signals.c", "lib/strings_mosq.c", "src/subs.c", "src/sys_tree.c", "lib/time_mosq.c",
+           "src/topic_tok.c", "lib/tls_mosq.c", "lib/utf8_mosq.c", "lib/util_mosq.c", "lib/util_topic.c",
+           "src/websockets.c", "src/will_delay.c", "lib/will_mosq.c", "src/xtreport.c"]
+
+[[project]]
+name = "libmosquitto"
+summary = "MQTT client library"
+upstream = "https://mosquitto.org/"
+url = "https://mosquitto.org/files/source/mosquitto-2.0.14.tar.gz"
+archive = "mosquitto-2.0.14.tar.gz"
+sha256 = "d0dde8fdb12caf6e2426b4f28081919a2fce3448773bdb8af0d3cd5fe5776925"
+tag = "v2.0.14"
+tag_date = "2021-11-17"
+tag_date_source = "github.com/eclipse/mosquitto annotated tag v2.0.14 (tagger 2021-11-17T10:25:00Z) -> commit fd0e39846023af89c09f03b460528f9768720785 (committer date 2021-11-17T00:28:24Z); the mosquitto.org tarball's ChangeLog.txt says '2.0.14 - 2021-11-17' and its files are dated 2021-11-16"
+license = "EPL-2.0 OR BSD-3-Clause (Eclipse Distribution License 1.0)"
+license_file = "LICENSE.txt"
+root = "mosquitto-2.0.14"
+cstd = "gnu17"
+include_dirs = [".", "include", "lib", "deps"]
+# No WITH_THREADING (newlib declares no pthread functions for this target), WITH_TLS, WITH_SRV.
+defines = ["VERSION=\"2.0.14\""]
+libs = []
+link = "library"
+allow_undefined = ["net__cleanup", "net__init", "net__read", "net__socket_close", "net__socket_connect", "net__socketpair",
+                   "net__write", "pselect", "umask"]
+common_sources = []
+notes = """libmosquitto, the MQTT client library: 42 of the 44 files of lib/ (packet encode/decode, protocol \
+handlers, properties, message queues, loop, options, will, topic and UTF-8 utilities). Left out because they cannot be \
+compiled against newlib: net_mosq.c (<netdb.h>) and socks_mosq.c (<arpa/inet.h>). allow_undefined (9): seven net__* \
+functions of net_mosq.c and two POSIX functions (pselect, umask). 26 of these files are also compiled into the \
+mosquitto broker image, there with -DWITH_BROKER. lib/cpp is left out."""
+tier = "purposeful"
+related = ["mosquitto"]
+
+[[project.program]]
+name = "libmosquitto"
+sources = ["lib/*.c"]
+exclude = ["lib/net_mosq.c", "lib/socks_mosq.c"]
+
+[[project]]
+name = "rt-thread"
+summary = "RT-Thread RTOS: kernel, shell, file system, device drivers, POSIX layer, socket layer"
+upstream = "https://github.com/RT-Thread/rt-thread"
+url = "https://github.com/RT-Thread/rt-thread/archive/refs/tags/v4.1.0.tar.gz"
+archive = "rt-thread-4.1.0.tar.gz"
+sha256 = "eacd80d01c3450df762347ba1c15cdc574dc4764591e274b4d9e02b099a0e03b"
+tag = "v4.1.0"
+tag_date = "2022-03-30"
+tag_date_source = "lightweight tag v4.1.0 -> commit 201bd8871dff1efd1f48bdfd01a1938e4547ffd5 (committer date 2022-03-30T08:59:20Z); GitHub release published 2022-03-30T09:13:03Z"
+license = "Apache-2.0"
+license_file = "LICENSE"
+root = "rt-thread-4.1.0"
+cstd = "gnu17"
+# rtconfig.h is the in-archive configuration of upstream's reference QEMU board (bsp/qemu-vexpress-a9);
+# the other directories are the header paths of the components that configuration enables.
+include_dirs = ["include", "bsp/qemu-vexpress-a9", "components/finsh", "components/dfs/include",
+                "components/dfs/filesystems/devfs", "components/dfs/filesystems/romfs",
+                "components/dfs/filesystems/ramfs", "components/drivers/include",
+                "components/libc/compilers/common", "components/libc/compilers/newlib",
+                "components/libc/posix/io/poll", "components/libc/posix/io/stdio",
+                "components/libc/posix/io/termios", "components/libc/posix/io/aio",
+                "components/libc/posix/delay", "components/libc/posix/pthreads", "components/libc/posix/ipc",
+                "components/libc/posix/signal", "components/net/sal/include",
+                "components/net/sal/include/socket", "components/net/sal/include/socket/sys_socket",
+                "components/net/sal/include/dfs_net", "components/net/sal/impl",
+                "components/net/netdev/include", "components/net/lwip/lwip-2.0.3/src/include",
+                "components/net/lwip/port", "components/lwp"]
+# __RTTHREAD__ (src/SConscript, tools/building.py) and RT_USING_NEWLIB, _POSIX_C_SOURCE=1
+# (components/libc/compilers/newlib/SConscript) are the defines upstream's SCons build passes.
+defines = ["__RTTHREAD__", "RT_USING_NEWLIB", "_POSIX_C_SOURCE=1"]
+libs = ["m"]
+link = "library"
+allow_undefined = ["__fsymtab_end", "__fsymtab_start", "__rt_ffs", "dhcp_cleanup", "dhcp_start", "dhcp_stop",
+                   "dns_getserver", "dns_setserver", "etharp_output", "exec", "ip4addr_aton", "ip4addr_ntoa",
+                   "libc_stdio_get_console", "lwip_accept", "lwip_bind", "lwip_close", "lwip_connect",
+                   "lwip_fcntl", "lwip_freeaddrinfo", "lwip_getaddrinfo", "lwip_gethostbyname",
+                   "lwip_gethostbyname_r", "lwip_getpeername", "lwip_getsockname", "lwip_getsockopt",
+                   "lwip_ioctl", "lwip_listen", "lwip_ping_recv", "lwip_ping_send", "lwip_recvfrom",
+                   "lwip_sendto", "lwip_setsockopt", "lwip_shutdown", "lwip_socket", "lwip_tryget_socket",
+                   "main", "netif_default", "netif_list", "netif_remove", "netif_set_addr", "netif_set_default",
+                   "netif_set_down", "netif_set_gw", "netif_set_ipaddr", "netif_set_link_down",
+                   "netif_set_link_up", "netif_set_netmask", "netif_set_up", "netifapi_netif_add",
+                   "netifapi_netif_common", "pbuf_free", "rt_hw_board_init", "rt_hw_context_switch",
+                   "rt_hw_context_switch_interrupt", "rt_hw_context_switch_to", "rt_hw_cpu_id",
+                   "rt_hw_ipi_send", "rt_hw_local_irq_disable", "rt_hw_local_irq_enable",
+                   "rt_hw_secondary_cpu_idle_exec", "rt_hw_secondary_cpu_up", "rt_hw_spin_lock",
+                   "rt_hw_spin_lock_init", "rt_hw_spin_unlock", "rt_hw_stack_init", "tcp_active_pcbs",
+                   "tcp_debug_state_str", "tcp_listen_pcbs", "tcp_tw_pcbs", "tcpip_init", "tcpip_input",
+                   "udp_pcbs"]
+common_sources = []
+notes = """One library image of the files upstream's SCons scripts select for the configuration in \
+bsp/qemu-vexpress-a9/rtconfig.h (81 files): the kernel (src/: scheduler with SMP, threads, IPC, timers, small-mem, \
+slab and memheap allocators, signals, device model), the finsh/msh shell, DFS (virtual file system, devfs, romfs, \
+ramfs), device-driver frameworks (serial, I2C, pin, MTD, RTC, SD/MMC, SPI, watchdog, IPC primitives), the libc \
+layer (newlib syscalls, time, POSIX poll/termios/aio/delay, pthreads, message queues, semaphores, signals), SAL \
+(BSD-socket abstraction), netdev, and RT-Thread's own lwIP port glue (components/net/lwip/port). rtconfig.h says \
+'Automatically generated file; DO NOT EDIT' (menuconfig output): it is a list of #define configuration switches, \
+no code, and it exists in the archive. It is an ARM board's configuration (ARCH_ARM, ARCH_ARM_CORTEX_A9 are \
+defined), chosen because none of the RISC-V bsp configurations enables the socket layer (SAL/netdev); no ARM code is compiled. RT-Thread \
+ships its own <dirent.h>, <sys/socket.h>, <netdb.h>, <poll.h>, <termios.h> etc., which is why this code compiles \
+against newlib. Left out: libcpu/ (CPU ports: context-switch assembly, privileged code) and bsp/ board code; \
+libc/posix/io/poll/select.c (fd_mask is hidden by upstream's own _POSIX_C_SOURCE=1 with this newlib) and \
+libc/posix/io/stdio/libc.c (uses struct _reent.__sdidinit, gone from current newlib); components/lwp (enabled by \
+the config; ARM-specific user-process loader; only its header directory is on the include path); and vendored \
+third-party code: lwIP 2.0.3 (components/net/lwip/lwip-2.0.3, headers only on the include path), FatFs \
+(dfs/filesystems/elmfat), SFUD (drivers/spi/sfud); dfs/filesystems/romfs/romfs.c (a sample ROM image table); the \
+C++ support. allow_undefined (72): 52 lwIP functions and variables (lwip_*, netif_*, dhcp/dns/tcpip/pbuf), 15 \
+CPU-port/board functions (rt_hw_* and __rt_ffs), the linker-script symbols __fsymtab_start/__fsymtab_end, the \
+application's main, exec (lwp) and libc_stdio_get_console (libc.c)."""
+tier = "purposeful"
+related = ["rt-thread"]
+
+[[project.program]]
+name = "rt-thread"
+sources = ["src/*.c", "components/finsh/*.c", "components/dfs/src/*.c", "components/dfs/filesystems/devfs/*.c",
+           "components/dfs/filesystems/romfs/dfs_romfs.c", "components/dfs/filesystems/ramfs/*.c",
+           "components/drivers/ipc/*.c", "components/drivers/serial/serial.c", "components/drivers/i2c/*.c",
+           "components/drivers/misc/pin.c", "components/drivers/mtd/*.c", "components/drivers/rtc/rtc.c",
+           "components/drivers/rtc/soft_rtc.c", "components/drivers/sdio/*.c",
+           "components/drivers/spi/spi_core.c", "components/drivers/spi/spi_dev.c",
+           "components/drivers/spi/spi_msd.c", "components/drivers/watchdog/*.c",
+           "components/libc/compilers/common/*.c", "components/libc/compilers/newlib/*.c",
+           "components/libc/posix/io/poll/poll.c", "components/libc/posix/io/termios/*.c",
+           "components/libc/posix/io/aio/*.c", "components/libc/posix/delay/*.c",
+           "components/libc/posix/pthreads/*.c", "components/libc/posix/ipc/*.c",
+           "components/libc/posix/signal/*.c", "components/net/sal/src/*.c", "components/net/sal/socket/*.c",
+           "components/net/sal/impl/af_inet_lwip.c", "components/net/sal/dfs_net/*.c",
+           "components/net/netdev/src/*.c", "components/net/lwip/port/*.c"]
+
+[[project]]
+name = "contiki-ipv6"
+summary = "Contiki OS with the uIPv6/6LoWPAN/RPL stack"
+upstream = "https://github.com/contiki-os/contiki"
+url = "https://github.com/contiki-os/contiki/archive/refs/tags/3.0.tar.gz"
+archive = "contiki-3.0.tar.gz"
+sha256 = "aa102c27b1858654e78e622a42489df3d2c2f920e817e1b020f88ebfa4bfbba1"
+tag = "3.0"
+tag_date = "2015-08-24"
+tag_date_source = "annotated tag 3.0 (tagger 2015-08-25T07:57:54Z) -> commit 248770b0850495cce651aecc941b3c27e7dd4141 (committer date 2015-08-24T09:08:26Z); no GitHub release object"
+license = "BSD-3-Clause"
+license_file = "LICENSE"
+root = "contiki-3.0"
+cstd = "gnu99"
+# contiki-conf.h is the in-archive one of upstream's `native` target (platform/native).
+include_dirs = [".", "core", "core/net", "platform/native", "platform/native/dev", "cpu/native", "cpu/native/net",
+                "cpu/native/dev"]
+# What Makefile.include passes for TARGET=native with this stack selection.
+defines = ["CONTIKI=1", "CONTIKI_TARGET_NATIVE=1", "NETSTACK_CONF_WITH_IPV6=1", "UIP_CONF_IPV6_RPL=1"]
+libs = []
+link = "app"
+allow_undefined = ["autostart_processes", "dhcpc_configured", "dhcpc_unconfigured", "procinit", "select", "setitimer",
+                   "slip_arch_writeb", "slipdev_char_poll", "slipdev_char_put", "tapdev_exit", "tapdev_init", "tapdev_poll",
+                   "tapdev_send", "uip_hostaddr"]
+common_sources = []
+notes = """Contiki 3.0, IPv6 configuration (the default stack): kernel (core/sys: processes, protothreads, timers), \
+core/lib, core/dev, the MAC/RDC/framer layers and link-layer security (core/net, core/net/mac, core/net/llsec), \
+uIP6 with 6LoWPAN (sicslowpan), neighbour discovery, ICMPv6, TCP/UDP sockets, DNS resolver, DHCP client \
+(core/net/ip, core/net/ipv6) and RPL routing (core/net/rpl); 98 files. Built as Makefile.include does for TARGET=native: every C file of the selected module directories plus the \
+native platform (platform/native with contiki-main.c and its main, cpu/native). Left out because they cannot be \
+compiled against newlib: cpu/native/net/tapdev.c and tapdev6.c (<sys/ioctl.h>, <sys/socket.h>; Linux TAP device), \
+core/cfs/cfs-posix-dir.c (<dirent.h>) and with it cfs-posix.c, ctk-curses.c (curses). Also left out: core/ctk (text \
+GUI toolkit), core/loader, apps/, examples/, the Windows wpcap driver and every other cpu/ and platform/ port. allow_undefined (14): 2 POSIX \
+functions (select, setitimer), 4 tapdev_* functions of the TAP driver that cannot be compiled, 7 application or \
+board hooks that upstream leaves to the application or resolves by archive linking (autostart_processes, procinit, \
+dhcpc_configured, dhcpc_unconfigured, slip_arch_writeb, slipdev_char_poll, slipdev_char_put) and uip_hostaddr (defined \
+by the IPv4 stack, see contiki-ipv4). The sys, lib, dev, mac and ip directories are also in the contiki-ipv4 image. \
+core/lib/me_tabs.c holds Manchester-encoding lookup tables (data)."""
+tier = "purposeful"
+related = ["contiki", "uip"]
+
+[[project.program]]
+name = "contiki-ipv6"
+sources = ["core/sys/*.c", "core/dev/*.c", "core/lib/*.c", "core/net/*.c", "core/net/mac/*.c", "core/net/llsec/*.c",
+           "platform/native/*.c", "platform/native/dev/*.c", "cpu/native/*.c", "cpu/native/dev/*.c",
+           "cpu/native/net/tapdev-drv.c",
+           "core/net/ip/*.c", "core/net/ipv6/*.c", "core/net/rpl/*.c"]
+
+[[project]]
+name = "contiki-ipv4"
+summary = "Contiki OS with the uIP (IPv4) and Rime stacks"
+upstream = "https://github.com/contiki-os/contiki"
+url = "https://github.com/contiki-os/contiki/archive/refs/tags/3.0.tar.gz"
+archive = "contiki-3.0.tar.gz"
+sha256 = "aa102c27b1858654e78e622a42489df3d2c2f920e817e1b020f88ebfa4bfbba1"
+tag = "3.0"
+tag_date = "2015-08-24"
+tag_date_source = "annotated tag 3.0 (tagger 2015-08-25T07:57:54Z) -> commit 248770b0850495cce651aecc941b3c27e7dd4141 (committer date 2015-08-24T09:08:26Z); no GitHub release object"
+license = "BSD-3-Clause"
+license_file = "LICENSE"
+root = "contiki-3.0"
+cstd = "gnu99"
+# contiki-conf.h is the in-archive one of upstream's `native` target (platform/native).
+include_dirs = [".", "core", "core/net", "platform/native", "platform/native/dev", "cpu/native", "cpu/native/net",
+                "cpu/native/dev"]
+# What Makefile.include passes for TARGET=native with this stack selection.
+defines = ["CONTIKI=1", "CONTIKI_TARGET_NATIVE=1", "NETSTACK_CONF_WITH_IPV4=1", "NETSTACK_CONF_WITH_RIME=1", "UIP_CONF_IPV6_RPL=0"]
+libs = []
+link = "app"
+allow_undefined = ["autostart_processes", "dhcpc_configured", "dhcpc_unconfigured", "procinit", "select", "setitimer",
+                   "slip_arch_writeb", "slipdev_char_poll", "slipdev_char_put", "tapdev_exit", "tapdev_init", "tapdev_poll",
+                   "tapdev_send"]
+common_sources = []
+notes = """Contiki 3.0, IPv4 + Rime configuration (CONTIKI_WITH_IPV4=1 CONTIKI_WITH_RIME=1): the same kernel, library, \
+device and MAC layers as contiki-ipv6, with the classic uIP TCP/IP stack (core/net/ipv4: uip.c, ARP, forwarding, \
+uAODV, uIP-over-mesh), core/net/ip and the Rime radio stack (core/net/rime: 33 files); 124 files. A \
+separate project because the two stack selections need different allow_undefined lists. Built as Makefile.include does for TARGET=native: every C file of the selected module directories plus the \
+native platform (platform/native with contiki-main.c and its main, cpu/native). Left out because they cannot be \
+compiled against newlib: cpu/native/net/tapdev.c and tapdev6.c (<sys/ioctl.h>, <sys/socket.h>; Linux TAP device), \
+core/cfs/cfs-posix-dir.c (<dirent.h>) and with it cfs-posix.c, ctk-curses.c (curses). Also left out: core/ctk (text \
+GUI toolkit), core/loader, apps/, examples/, the Windows wpcap driver and every other cpu/ and platform/ port. \
+allow_undefined (13): as contiki-ipv6 without uip_hostaddr."""
+tier = "purposeful"
+related = ["contiki", "uip"]
+
+[[project.program]]
+name = "contiki-ipv4"
+sources = ["core/sys/*.c", "core/dev/*.c", "core/lib/*.c", "core/net/*.c", "core/net/mac/*.c", "core/net/llsec/*.c",
+           "platform/native/*.c", "platform/native/dev/*.c", "cpu/native/*.c", "cpu/native/dev/*.c",
+           "cpu/native/net/tapdev-drv.c",
+           "core/net/ip/*.c", "core/net/ipv4/*.c", "core/net/rime/*.c"]
+
+[[project]]
+name = "infozip-zip"
+summary = "Info-ZIP Zip archiver"
+upstream = "http://infozip.sourceforge.net/Zip.html"
+url = "https://downloads.sourceforge.net/project/infozip/Zip%203.x%20%28latest%29/3.0/zip30.tar.gz"
+archive = "zip30.tar.gz"
+sha256 = "f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369"
+tag = "3.0"
+tag_date = "2008-07-05"
+tag_date_source = "release tarball, no VCS: revision.h says VERSION 3.0, REVDATE 'July 5th 2008' and the newest file in the archive is dated 2008-07-05; SourceForge lists zip30.tar.gz as uploaded 2008-09-24 with md5 7b74551e63f8ee6aab6fbc86676c0d37, which matches the download"
+license = "Info-ZIP"
+license_file = "LICENSE"
+root = "zip30"
+# gnu89: K&R-style code with implicit function declarations.
+cstd = "gnu89"
+include_dirs = ["."]
+# -DUNIX is what unix/Makefile passes (CFLAGS_NOOPT); the feature flags unix/configure would add are not given.
+defines = ["UNIX"]
+libs = []
+link = "app"
+allow_undefined = ["Echon", "getp", "deletedir", "ex2in", "filetime", "in2ex", "procname", "set_extra_field", "stamp",
+                   "version_local", "chmod", "lstat", "readlink"]
+common_sources = []
+notes = "The zip program (OBJZ + OBJI of unix/Makefile): zip.c (main), zipfile.c, zipup.c, fileio.c, util.c, globals.c, crypt.c, crc32.c, zbz2err.c and Info-ZIP's own deflate.c and trees.c (the code zlib's deflate descends from, hence the zlib tag); 11 of 13 files, C paths only (no match.S/crc_i386.S). Left out because they cannot be compiled against newlib: ttyio.c (<sys/ioctl.h>) and unix/unix.c (<dirent.h>). allow_undefined (13): Echon and getp of ttyio.c, eight functions of unix/unix.c (file-name mapping, file times, directory handling) and three POSIX functions (chmod, lstat, readlink). zipnote, zipsplit and zipcloak (separate small programs recompiling the same files), the bzip2 hook directory and all other OS ports are left out. crc32.c carries a precomputed CRC table (data)."
+tier = "purposeful"
+related = ["infozip", "zlib"]
+
+[[project.program]]
+name = "infozip-zip"
+sources = ["zip.c", "zipfile.c", "zipup.c", "fileio.c", "util.c", "globals.c", "crypt.c", "crc32.c", "zbz2err.c",
+           "deflate.c", "trees.c"]
+
+[[project]]
+name = "infozip-unzip"
+summary = "Info-ZIP UnZip extractor"
+upstream = "http://infozip.sourceforge.net/UnZip.html"
+url = "https://downloads.sourceforge.net/project/infozip/UnZip%206.x%20%28latest%29/UnZip%206.0/unzip60.tar.gz"
+archive = "unzip60.tar.gz"
+sha256 = "036d96991646d0449ed0aa952e4fbe21b476ce994abc276e49d30e686708bd37"
+tag = "6.0"
+tag_date = "2009-04-20"
+tag_date_source = "release tarball, no VCS: unzvers.h says UZ_VERSION_DATE '20 April 2009' (official release) and the newest file in the archive is dated 2009-04-19; SourceForge lists unzip60.tar.gz as uploaded 2009-04-30 with md5 62b490407489521db863b523a7f86375, which matches the download"
+license = "Info-ZIP"
+license_file = "LICENSE"
+root = "unzip60"
+# gnu89: K&R-style code with implicit function declarations.
+cstd = "gnu89"
+include_dirs = ["."]
+# -DUNIX is what unix/Makefile passes (CF_NOOPT). HAVE_MKTIME is upstream's switch in fileio.c for
+# dos_to_unix_time(); without it that function uses the global `timezone`, which newlib does not declare.
+defines = ["UNIX", "HAVE_MKTIME"]
+libs = []
+link = "app"
+allow_undefined = ["Echon", "getp", "zgetch", "screensize", "checkdir", "close_outfile", "defer_dir_attribs", "do_wild",
+                   "mapattr", "mapname", "set_direc_attribs", "set_symlnk_attribs", "stamp_file", "version", "lstat",
+                   "symlink"]
+common_sources = []
+notes = "The unzip program (OBJS of unix/Makefile): unzip.c (main), extract.c, fileio.c, process.c, list.c, zipinfo.c, match.c, envargs.c, globals.c, crypt.c, crc32.c, ubz2err.c and the decompressors inflate.c (Mark Adler's original inflate, a predecessor of zlib's, hence the zlib tag), explode.c, unreduce.c, unshrink.c; 16 of 18 files. Left out because they cannot be compiled against newlib: ttyio.c (<sys/ioctl.h>) and unix/unix.c (<dirent.h>). allow_undefined (16): four functions of ttyio.c, ten of unix/unix.c (directory creation, name and attribute mapping, wildcard expansion, file times) and two POSIX functions (lstat, symlink). funzip, unzipsfx, the bzip2 hook directory and all other OS ports are left out. crypt.c, crc32.c and ttyio.c are the same Info-ZIP files as in infozip-zip (tag infozip)."
+tier = "purposeful"
+related = ["infozip", "zlib"]
+
+[[project.program]]
+name = "infozip-unzip"
+sources = ["unzip.c", "crc32.c", "crypt.c", "envargs.c", "explode.c", "extract.c", "fileio.c", "globals.c", "inflate.c",
+           "list.c", "match.c", "process.c", "ubz2err.c", "unreduce.c", "unshrink.c", "zipinfo.c"]
+
+[[project]]
+name = "rtcw"
+summary = "Return to Castle Wolfenstein (single player) game, client-game and menu modules"
+upstream = "https://github.com/id-Software/RTCW-SP"
+url = "https://github.com/id-Software/RTCW-SP/archive/70951bc71b730efe6bcb07db7ae76ef0c4ae7c14.tar.gz"
+archive = "RTCW-SP-70951bc71b730efe6bcb07db7ae76ef0c4ae7c14.tar.gz"
+sha256 = "f2ed89b6062b1c61daa1d3f4a00d37d2a8d0c4ba6686b16917416fa5f4a11a24"
+tag = "70951bc71b730efe6bcb07db7ae76ef0c4ae7c14"
+tag_date = "2012-01-31"
+tag_date_source = "no tags upstream; commit 70951bc71b730efe6bcb07db7ae76ef0c4ae7c14 (committer date 2012-01-31T20:51:32Z, GitHub API), the head of the default branch: 'The Return to Castle Wolfenstein Single Player sources as originally released under the GPL license on August 12, 2010.'"
+license = "GPL-3.0-or-later"
+license_file = "COPYING.txt"
+license_note = "COPYING.txt appends id Software's 'additional terms' for the RTCW SP source code to the GPLv3 text."
+root = "RTCW-SP-70951bc71b730efe6bcb07db7ae76ef0c4ae7c14"
+# gnu89: old-style code (implicit declarations), as for the quake3 projects.
+cstd = "gnu89"
+include_dirs = []
+# __linux__: src/game/q_shared.h has no generic platform block (see the quake3 project).
+defines = ["__linux__"]
+libs = ["m"]
+link = "library"
+common_sources = ["src/game/q_shared.c", "src/game/q_math.c", "src/game/bg_misc.c"]
+notes = """Added by us (not on the owner's candidate list). The three game-side modules of RTCW single player, \
+native shared-object form, file lists and defines from src/unix/Conscript-game, -cgame and -ui: game (-DGAMEDLL: \
+src/game with the AI-cast system, scripting, weapons and save games, plus src/botai), cgame (-DCGAMEDLL: src/cgame \
+plus game/bg_animation.c, bg_pmove.c, bg_slidemove.c and ui/ui_shared.c) and ui (src/ui). q_shared.c, q_math.c and \
+bg_misc.c are in all three (role common). Derived from the Quake III Arena game code (tag id-quake); the engine, \
+botlib and renderer are left out (they duplicate the quake3 projects and fail on the same missing headers), as are \
+game/bg_lib.c (bytecode-VM libc), bspc, extractfuncs, splines (C++), jpeg-6 and ft2. GREY AREA: -D__linux__ as for \
+quake3. GREY AREA (game only): game/g_funcs.h and g_func_decs.h (1,548 lines each) are output of upstream's \
+extractfuncs tool, a name-to-function-pointer table and the matching extern declarations used by g_save.c to save \
+function pointers; pure data and declarations, and g_save.c cannot be compiled without them. No allow_undefined. \
+Images are large because .bss is materialised (cgame about 11 MB)."""
+tier = "purposeful"
+related = ["id-quake"]
+
+[[project.program]]
+name = "game"
+sources = ["src/game/*.c", "src/botai/*.c"]
+exclude = ["src/game/bg_lib.c"]
+defines = ["GAMEDLL"]
+include_dirs = ["src/game", "src/botai"]
+
+[[project.program]]
+name = "cgame"
+sources = ["src/cgame/*.c", "src/game/bg_animation.c", "src/game/bg_pmove.c", "src/game/bg_slidemove.c",
+           "src/ui/ui_shared.c"]
+defines = ["CGAMEDLL"]
+
+[[project.program]]
+name = "ui"
+sources = ["src/ui/*.c"]
+
+[[project]]
+name = "brogue"
+summary = "Brogue: Community Edition roguelike game"
+upstream = "https://github.com/tmewett/BrogueCE"
+url = "https://github.com/tmewett/BrogueCE/archive/refs/tags/v1.11.1.tar.gz"
+archive = "BrogueCE-1.11.1.tar.gz"
+sha256 = "dc562cf774f88b12b6aeebdac5a00e62e8598b3f84da2130a54a67a60c5debf2"
+tag = "v1.11.1"
+tag_date = "2022-05-24"
+tag_date_source = "annotated tag v1.11.1 (tagger 2022-05-24T22:18:25Z) -> commit 9d38df9361e77269d093a68de7ce7874d600110c (committer date 2022-05-24T22:12:08Z); GitHub release published 2022-05-24T22:20:22Z"
+license = "AGPL-3.0-or-later"
+license_file = "LICENSE.txt"
+root = "BrogueCE-1.11.1"
+cstd = "gnu99"
+include_dirs = ["src/brogue", "src/platform"]
+# The cppflags of upstream's Makefile with the web (socket) front end selected, the only front end that
+# needs no external library (BROGUE_CURSES needs ncurses, BROGUE_SDL needs SDL2).
+defines = ["DATADIR=.", "BROGUE_EXTRA_VERSION=\"\"", "BROGUE_WEB"]
+libs = ["m"]
+link = "app"
+allow_undefined = ["controlKeyIsDown", "dumpScores", "getHighScoresList", "initializeLaunchArguments",
+                   "isApplicationActive", "listFiles", "loadKeymap", "nextKeyOrMouseEvent", "notifyEvent",
+                   "pauseForMilliseconds", "plotChar", "saveHighScore", "setGraphicsMode", "takeScreenshot", "webConsole"]
+common_sources = []
+notes = "Added by us (not on the owner's candidate list). The whole game engine, src/brogue/*.c (dungeon architect, monsters, items, combat, lighting, movement, time, recordings, menus, fixed-point maths; 19 files), plus upstream's src/platform/main.c (main and command-line handling). Left out because they cannot be compiled against newlib: src/platform/platformdependent.c (<dirent.h>) and web-platform.c (<poll.h>, UNIX sockets); the curses and SDL2 front ends need ncurses/SDL2 headers. allow_undefined (15): the platform-layer functions those files define (key and mouse events, plotChar, high scores, file listing, pauses, screenshots) and the webConsole front-end table. Globals.c and PowerTables.c hold hand-maintained game data tables."
+tier = "purposeful"
+
+[[project.program]]
+name = "brogue"
+sources = ["src/brogue/*.c", "src/platform/main.c"]
+
+[[project]]
+name = "angband"
+summary = "Angband roguelike game"
+upstream = "https://github.com/angband/angband"
+url = "https://github.com/angband/angband/archive/refs/tags/4.2.3.tar.gz"
+archive = "angband-4.2.3.tar.gz"
+sha256 = "f001299283fb8a81865e07983d54cf04cd0f9addfeb7daeef75ed60f6ca417ff"
+tag = "4.2.3"
+tag_date = "2021-07-31"
+tag_date_source = "annotated tag 4.2.3 (tagger 2021-07-31T23:26:07Z) -> commit 7f7fbf2806e5ddc2517bc72c80e9e94485ab08e9 (committer date 2021-07-31T22:28:01Z); GitHub release published 2021-07-31T23:37:15Z"
+license = "GPL-2.0-only OR Angband licence"
+license_file = "docs/copying.rst"
+license_note = "docs/copying.rst offers the code under GPL version 2 or the traditional Angband licence (copying for educational, research and not-for-profit purposes)."
+root = "angband-4.2.3"
+cstd = "gnu99"
+include_dirs = ["src"]
+# No USE_* front end and no HAVE_CONFIG_H: the configure-less defaults of the sources.
+defines = []
+libs = ["m"]
+link = "app"
+allow_undefined = ["dir_create", "file_close", "file_delete", "file_exists", "file_getl", "file_lock", "file_move", "file_open",
+                   "file_put", "file_putf", "file_read", "file_skip", "file_write", "file_writec", "my_dclose", "my_dopen",
+                   "my_dread", "path_build", "path_filename_index", "player_uid", "safe_setuid_drop", "safe_setuid_grab",
+                   "class_magic_realms", "get_spell_info", "object_kind_to_book", "player_object_to_book",
+                   "player_spells_free", "player_spells_init", "spell_book_count_spells", "spell_by_index", "spell_cast",
+                   "spell_chance", "spell_collect_from_book", "spell_learn", "spell_needs_aim", "spell_okay_list",
+                   "spell_okay_to_browse", "spell_okay_to_cast", "spell_okay_to_study", "spell_value_base_by_name",
+                   "getpwuid", "getuid", "umask"]
+common_sources = []
+notes = "Added by us (not on the owner's candidate list). The game without a display front end: 146 of the 148 C files of src/ that are not front ends or sound drivers (cave and dungeon generation, monsters, objects, player, effects, projections, stores, save/load, the data-file parsers, the text UI layer ui-*.c, the z-* utility library, and upstream's main.c, which with no USE_* define has no display module to start). Left out because they cannot be compiled: z-file.c (<dirent.h> is an #error in newlib) and player-spell.c (GCC 15 rejects an `int (*)(void)` initialiser for an `s32b (*)(void)` member, s32b being long in newlib; Clang accepts it, but every profile uses one file list). Left out: the front ends main-gcu.c (curses), main-sdl.c, main-sdl2.c, main-x11.c, main-win.c, main-nds*.c, the main-test/stats/spoil modes, snd-sdl.c, src/tests and the lib/ game data. allow_undefined (43): 22 functions and variables of z-file.c (file and directory access, path building, setuid handling), 18 functions of player-spell.c and 3 POSIX functions (getpwuid, getuid, umask). The list-*.h headers are hand-maintained X-macro tables."
+tier = "purposeful"
+
+[[project.program]]
+name = "angband"
+sources = ["src/*.c"]
+exclude = ["src/main-*.c", "src/snd-sdl.c", "src/z-file.c", "src/player-spell.c"]
+
+# === candidates examined and NOT included (no images)
+#
+# QuakeWorld (QW/client, QW/server of the pinned id-Software/Quake archive, see the quake project):
+#   cannot be linked. QW/client/screen.h defines scr_skipupdate and block_drawing without `extern`
+#   in every file that includes quakedef.h, and common.c and sv_ccmds.c both define gamedirfile;
+#   this needs common symbols (-fcommon), which GCC 15 and Clang 19 no longer default to and which
+#   the builder gives no knob for. sys_unix.c (<sys/dir.h>) and net_udp.c (<sys/socket.h>) cannot be
+#   compiled either. WinQuake has the same problem in its rasteriser files only and is included without
+#   them (see quake).
+#
+# CivetWeb v1.15 (tag commit eefb26f82b233268fc98577d265352720d477ba4, committer date 2021-09-01;
+#   MIT; archive sha256 90a533422944ab327a4fbb9969f0845d0dba05354f9cacce3a5005fa59f593b9): the server is
+#   one translation unit, src/civetweb.c, which includes <arpa/inet.h>, <netdb.h>, <netinet/in.h>,
+#   <sys/socket.h>, <sys/poll.h>, <sys/utsname.h> and <dirent.h>; none exists in newlib for this target
+#   (src/main.c needs <sys/utsname.h>). Nothing is left to build.
+#
+# Redis 6.2.7: included only as the 24 data-structure files that do not include server.h (see redis);
+#   the server proper cannot be compiled (<syslog.h>, <netinet/in.h>, <sys/socket.h>, <poll.h>).
+#
+# pigz v2.7 (annotated tag v2.7 -> commit cb8a432c91a1dbaee896cd1ad90be62e5d82d452, committer date
+#   2022-01-15; zlib licence; archive sha256
+#   d2045087dae5e9482158f1f1c0f21c7d3de6f7cdc7cc5848bdabda544e69aa58): pigz.c includes <dirent.h> (an
+#   #error in newlib) and <zlib.h> (zlib is not in the archive); yarn.c needs pthread functions that
+#   newlib's <pthread.h> does not declare for this target. Only try.c compiles.
+#
+# gavinhoward/bc 5.2.5 (annotated tag 5.2.5 -> commit c96de7c0f624c3d3a7c7759031fb436ca7489f00,
+#   committer date 2022-05-01; BSD-2-Clause; archive sha256
+#   54f50354032f3e05c84d80b4de28e1ff15cfdbdaa0f67072b6bc3f8cceb7f2c6): error handling is built on
+#   sigjmp_buf/sigsetjmp/siglongjmp, which newlib provides only for Cygwin and RTEMS, so num.c,
+#   program.c, vm.c, bc_parse.c, dc_parse.c and main.c do not compile (tried with history and NLS
+#   off, i.e. -DBC_ENABLE_HISTORY=0 -DBC_ENABLE_NLS=0). In addition the help texts and the bc math
+#   library (bc_help, dc_help, bc_lib, bc_lib2) are C arrays written at build time by gen/strgen.
+#
+# LMDB 0.9.29 (annotated tag LMDB_0.9.29 -> commit 8ad7be2510414b9506ec9f9e24f24d04d9b04a1a,
+#   committer date 2021-03-16; OpenLDAP Public License; archive sha256
+#   22054926b426c66d8f2bc22071365df6e35f3aacf19ad943bc6167d4cae3bebb): the library is mdb.c, which
+#   includes <sys/uio.h> and <sys/mman.h>; only the small midl.c compiles.
+#
+# Crafty: no primary source could be reached. craftychess.com/downloads/source/ returned an empty
+#   response on 2026-11-23, so no release could be downloaded, hashed or dated; third-party mirrors
+#   were not used.
+#
+# Wolfenstein: Enemy Territory (id-Software/Enemy-Territory commit
+#   40342a9e3690cb5b627a433d4d5cbf30e3c57698, committer date 2012-01-31; GPL-3.0-or-later with
+#   additional terms; archive sha256 4d4074ac6a5fd37ea87556694c14d2f07e0083377e6c1c8eefbdb59877a8fdc8),
+#   our own candidate: its game, cgame and ui modules compile and link like rtcw's (0 undefined, about
+#   1.3 MB of code each for game and cgame at -O0), but their .bss is 37 MB (game) and 59 MB (cgame),
+#   which the flat images materialise as zero bytes: 42 images of 38-60 MB each per module. Left
+#   out for that reason only; the owner can add it (file lists in src/SConscript.game/.cgame/.ui,
+#   defines __linux__ plus GAMEDLL/CGAMEDLL/UIDLL).

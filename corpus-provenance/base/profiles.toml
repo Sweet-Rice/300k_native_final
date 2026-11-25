@@ -1,0 +1,141 @@
+# Build profiles for scripts/build_corpus.py.
+#
+# A profile is a compiler plus code-generation flags. Every image variant is
+# program x lane x ISA x optimisation level x profile. Images of `gcc-base` keep
+# the plain name `<stem>[-nolibc]-<isa>-<opt>`; every other profile appends its
+# name: `<stem>[-nolibc]-<isa>-<opt>-<profile>`.
+#
+# Every profile LINKS with the GNU toolchain below (driver, GNU ld, multilib,
+# startup code, newlib, libgcc and linker script), with the link flags fixed in
+# build_corpus.py. Only compilation differs between profiles.
+#
+# Keys (unknown keys are errors):
+#   [toolchain]
+#     prefix        GNU toolchain prefix (relative to the repo root): `<prefix>gcc`
+#                   links, `<prefix>objdump` cross-checks. Overridden by
+#                   --toolchain-prefix. The directory two levels above the prefix
+#                   is the toolchain root, written `<toolchain>` in cflags.
+#   [[profile]]
+#     name          image-name suffix: lowercase letters, digits and `-`
+#     compiler      "gcc" or "clang"
+#     driver        gcc: toolchain prefix (`<driver>gcc` compiles; --toolchain-prefix
+#                   overrides it); clang: path of the clang executable.
+#                   Relative paths are relative to the repo root.
+#     description   one line
+#     cflags        compile flags after `-march=<isa> -mabi=ilp32`, before `-O<n>`
+#     nolibc_cflags flags added for `-nolibc` images
+#     opts          optimisation levels built under this profile (--opt filters them)
+
+[toolchain]
+prefix = ".tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-"
+
+[[profile]]
+name = "gcc-base"
+compiler = "gcc"
+driver = ".tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-"
+description = "GCC 15 with the corpus's original flags"
+cflags = ["-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-jumps=1", "-falign-labels=1", "-falign-loops=1"]
+# Without section anchors every data reference is relocated against the data symbol
+# itself. With anchors, GCC may place a local .LANCHOR past the end of .bss (outside
+# the image) and reach real data at negative offsets from it, which the reference
+# exporter rejects as a nonabsolute external target.
+nolibc_cflags = ["-fno-section-anchors"]
+opts = ["O0", "O1", "O2", "O3", "Os"]
+
+# Clang profiles. --target/--sysroot/--gcc-toolchain take headers and the multilib from
+# the GNU toolchain. -ffunction-sections is required: without it the relocation exporter
+# rejects every -nolibc image ("AUIPC use without retained relocation metadata").
+# -falign-jumps/-falign-labels are unsupported and -fno-section-anchors is an error
+# under Clang, so they are absent. -riscv-enable-global-merge=false is a guard: global
+# merging is off by default in Clang 19 and would fold globals into one symbol.
+
+[[profile]]
+name = "clang-base"
+compiler = "clang"
+driver = ".tools/LLVM-19.1.1-Linux-X64/bin/clang"
+description = "Clang 19, the primary compiler"
+cflags = ["--target=riscv32-unknown-elf", "--sysroot=<toolchain>/riscv-none-elf",
+          "--gcc-toolchain=<toolchain>",
+          "-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-loops=1", "-ffunction-sections",
+          "-mllvm", "-riscv-enable-global-merge=false"]
+nolibc_cflags = []
+opts = ["O0", "O1", "O2", "O3", "Os", "Oz"]
+
+[[profile]]
+name = "clang-nojt"
+compiler = "clang"
+driver = ".tools/LLVM-19.1.1-Linux-X64/bin/clang"
+description = "clang-base without jump tables"
+cflags = ["--target=riscv32-unknown-elf", "--sysroot=<toolchain>/riscv-none-elf",
+          "--gcc-toolchain=<toolchain>",
+          "-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-loops=1", "-ffunction-sections",
+          "-mllvm", "-riscv-enable-global-merge=false",
+          "-fno-jump-tables"]
+nolibc_cflags = []
+opts = ["O2", "Os"]
+
+[[profile]]
+name = "clang-noinline"
+compiler = "clang"
+driver = ".tools/LLVM-19.1.1-Linux-X64/bin/clang"
+description = "clang-base without inlining"
+cflags = ["--target=riscv32-unknown-elf", "--sysroot=<toolchain>/riscv-none-elf",
+          "--gcc-toolchain=<toolchain>",
+          "-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-loops=1", "-ffunction-sections",
+          "-mllvm", "-riscv-enable-global-merge=false",
+          "-fno-inline"]
+nolibc_cflags = []
+opts = ["O2", "Os"]
+
+[[profile]]
+name = "clang-outline"
+compiler = "clang"
+driver = ".tools/LLVM-19.1.1-Linux-X64/bin/clang"
+description = "clang-base with the machine outliner forced on"
+cflags = ["--target=riscv32-unknown-elf", "--sysroot=<toolchain>/riscv-none-elf",
+          "--gcc-toolchain=<toolchain>",
+          "-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-loops=1", "-ffunction-sections",
+          "-mllvm", "-riscv-enable-global-merge=false",
+          "-mllvm", "-enable-machine-outliner"]
+nolibc_cflags = []
+opts = ["O2", "Os"]
+
+[[profile]]
+name = "clang-saverestore"
+compiler = "clang"
+driver = ".tools/LLVM-19.1.1-Linux-X64/bin/clang"
+description = "clang-base with prologue/epilogue calls to libgcc's __riscv_save/__riscv_restore"
+cflags = ["--target=riscv32-unknown-elf", "--sysroot=<toolchain>/riscv-none-elf",
+          "--gcc-toolchain=<toolchain>",
+          "-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-loops=1", "-ffunction-sections",
+          "-mllvm", "-riscv-enable-global-merge=false",
+          "-msave-restore"]
+nolibc_cflags = []
+opts = ["O2", "Os"]
+
+[[profile]]
+name = "clang-fp"
+compiler = "clang"
+driver = ".tools/LLVM-19.1.1-Linux-X64/bin/clang"
+description = "clang-base keeping the frame pointer"
+cflags = ["--target=riscv32-unknown-elf", "--sysroot=<toolchain>/riscv-none-elf",
+          "--gcc-toolchain=<toolchain>",
+          "-mno-relax", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector",
+          "-falign-functions=2", "-falign-loops=1", "-ffunction-sections",
+          "-mllvm", "-riscv-enable-global-merge=false",
+          "-fno-omit-frame-pointer"]
+nolibc_cflags = []
+opts = ["O2", "Os"]
