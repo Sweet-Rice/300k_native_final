@@ -408,7 +408,7 @@ def test_resume_refuses_an_optimizer_mismatch(dataset, tmp_path, capsys):
                             TINY)
     assert _run(mod, dataset, muon, *COMMON, *MUON, "--resume", "auto") == 0
     # Muon flags without --optimizer muon are an error.
-    assert mod.main(["--stage", "0", "--data", str(dataset), "--muon-lr", "0.01"]) == 2
+    assert mod.main(["--stage", "A", "--data", str(dataset), "--muon-lr", "0.01"]) == 2
     assert "needs --optimizer muon" in capsys.readouterr().err
 
 

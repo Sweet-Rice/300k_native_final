@@ -19,9 +19,6 @@ over rows). ``L_len`` (mean over start rows), ``L_group`` (mean over instruction
 micro-batch means weights each micro-batch equally rather than each item; they agree exactly
 only when every micro-batch holds the same number of items.
 
-The Stage 0 diagnostics (``group_parts``, ``supcon_floor``, ``group_reg_floor``) measure how far
-each term is from the minimum it can reach on a fixed batch.
-
 Stage A (masked patch modeling) pieces are at the end: the per-step mask, one optimizer step,
 the fixed monitor set and its evaluation, and checkpoint files. The Stage A loss is a mean over
 masked patches, and the number of masked patches varies a little per window (307 to 314 at the
@@ -50,10 +47,7 @@ import torch.nn as nn
 from harness.corpus.labels import FIELD_TYPE_NAMES
 
 from .data import LEVELS, WindowSet, stage_a_inputs
-from .losses import (
-    DELTA_D, DELTA_V, GROUP_REG, MASK_RATIO, TAU, group_loss, span_mask, stage_a_loss,
-    stage_b_losses, supcon_instr_row,
-)
+from .losses import MASK_RATIO, span_mask, stage_a_loss, stage_b_losses, supcon_instr_row
 from .model import STAGE_A_HEADS, STAGE_B_HEADS, ViTConfig, ViTEncoder, param_groups
 from .muon import Muon
 
@@ -62,11 +56,11 @@ __all__ = [
     "MUON_QKV", "MUON_WEIGHT_DECAY", "OPTIMIZERS", "PRECISIONS", "SCHEDULES", "STAGE_A_LR", "STAGE_A_STEPS",
     "STAGE_A_WARMUP", "TERMS", "WEIGHT_DECAY", "MonitorSet", "MuonAdamW", "accumulate_gradients",
     "autocast", "batch_to", "build_monitor", "checkpoint_path", "encoder_state",
-    "evaluate_stage_a", "evaluate_stage_b", "group_parts", "group_reg_floor", "list_checkpoints",
+    "evaluate_stage_a", "list_checkpoints",
     "load_encoder_weights", "lr_at", "make_optimizer", "micro_batches", "model_from_config",
     "muon_params", "prune_checkpoints",
     "save_atomic", "set_lr", "stage_a_accumulate", "stage_a_mask", "stage_a_train_step",
-    "stage_b_forward", "supcon_floor", "train_step",
+    "stage_b_forward",
     "EXACT_THRESHOLDS", "STAGE_B_LR", "STAGE_B_WARMUP", "StageBMonitor",
     "evaluate_stage_b_monitor", "stage_b_outputs", "stage_b_train_step",
 ]
@@ -288,164 +282,6 @@ def accumulate_gradients(
         for k, v in terms.items():
             sums[k] = sums.get(k, 0.0) + v.detach() / accum
     return sums
-
-
-def train_step(
-    model: nn.Module,
-    optimizer: torch.optim.Optimizer | MuonAdamW,
-    batch: Mapping[str, torch.Tensor],
-    *,
-    lr: float | Mapping[str, float] | None = None,
-    accum: int = 1,
-    precision: str = "bf16",
-    clip: float = CLIP_NORM,
-) -> dict[str, float]:
-    """One optimizer step on one batch (already on the model's device).
-
-    Sets the learning rate (if given; see ``set_lr``), accumulates gradients over ``accum``
-    micro-batches, clips the global gradient norm over all parameters to ``clip`` and steps. A
-    non-finite gradient norm skips the update. Returns each loss term, "total", "grad_norm"
-    (before clipping), "lr" (AdamW's rate), "skipped" (0 or 1), and with Muon "lr_muon".
-    """
-    if lr is not None:
-        set_lr(optimizer, lr)
-    optimizer.zero_grad(set_to_none=True)
-    terms = accumulate_gradients(model, batch, accum=accum, precision=precision)
-    params = [p for g in optimizer.param_groups for p in g["params"] if p.grad is not None]
-    grad_norm = torch.nn.utils.clip_grad_norm_(params, clip)
-    finite = bool(torch.isfinite(grad_norm))
-    if finite:
-        optimizer.step()
-    optimizer.zero_grad(set_to_none=True)
-    result = {k: float(v) for k, v in terms.items()}
-    result["grad_norm"] = float(grad_norm)
-    result["lr"] = float(optimizer.param_groups[0]["lr"])
-    result["skipped"] = 0 if finite else 1
-    if isinstance(optimizer, MuonAdamW):
-        result["lr_muon"] = float(optimizer.lrs()["muon"])
-    return result
-
-
-# --------------------------------------------------------------------------- Stage 0 diagnostics
-
-_HUGE = 1e9   # a pull margin no distance reaches: switches the pull hinge off
-
-
-def group_parts(
-    g: torch.Tensor, batch: Mapping[str, torch.Tensor],
-    delta_v: float = DELTA_V, delta_d: float = DELTA_D, reg: float = GROUP_REG,
-) -> dict[str, torch.Tensor]:
-    """L_group split into "pull", "push" and "reg" (reg already times 0.001), via ``group_loss``.
-
-    Each part is group_loss with the other two switched off (push off with delta_d = 0, pull off
-    with an unreachable delta_v, reg off with reg = 0); every call averages over the same
-    instructions, so pull + push + reg equals L_group.
-    """
-    ir, cut, fid = batch["instr_row"], batch["cut"], batch["field_id"]
-    with torch.no_grad():
-        return {
-            "pull": group_loss(g, fid, ir, cut, delta_v, 0.0, 0.0),
-            "push": group_loss(g, fid, ir, cut, _HUGE, delta_d, 0.0),
-            "reg": reg * group_loss(g, fid, ir, cut, _HUGE, 0.0, 1.0),
-        }
-
-
-def _kept_instructions(batch: Mapping[str, torch.Tensor]) -> list[np.ndarray]:
-    """Per window, the start rows of uncut instructions (the ones L_group, L_len, SupCon use)."""
-    ir = supcon_instr_row(batch).cpu().numpy()
-    return [np.unique(row[row >= 0]) for row in ir]
-
-
-def supcon_floor(batch: Mapping[str, torch.Tensor], tau: float = TAU) -> dict[str, float]:
-    """Bounds on the minimum of L_SupCon over unit vectors for this batch's class structure.
-
-    For anchor i with m = |P(i)| positives, negatives n and mean positive similarity s:
-        l_i = log(sum_p e^{s_ip/tau} + sum_n e^{s_in/tau}) - s/tau
-            >= log(m + sum_n e^{(s_in - s)/tau})            (Jensen on the positives)
-            >= log(m + |N(i)| e^{-2/tau})                    (s <= 1, s_in >= -1)
-    "lower" is the mean of the last line over anchors. "attained" is the loss of an explicit
-    configuration: every instruction of a class at its class vertex of a regular simplex over
-    the K classes in the window (pairwise similarity -1/(K-1); fits in 128 dimensions for
-    K <= 129), i.e. log(m + |N(i)| e^{-(1 + 1/(K-1))/tau}). The minimum lies between the two;
-    both are within about 1e-3 of the mean of log m. Also returns "anchors".
-    """
-    cls = batch["instr_class"].cpu().numpy()
-    lower, attained = [], []
-    for w, starts in enumerate(_kept_instructions(batch)):
-        if not len(starts):
-            continue
-        classes, counts = np.unique(cls[w, starts], return_counts=True)
-        k = len(classes)
-        n_all = len(starts)
-        neg_sim = -1.0 / (k - 1) if k > 1 else 1.0
-        for c in counts:
-            if c < 2:
-                continue
-            m, negs = c - 1, n_all - c
-            lower += [math.log(m + negs * math.exp(-2.0 / tau))] * c
-            attained += [math.log(m + negs * math.exp((neg_sim - 1.0) / tau))] * c
-    if not lower:
-        return {"lower": 0.0, "attained": 0.0, "anchors": 0}
-    return {"lower": float(np.mean(lower)), "attained": float(np.mean(attained)), "anchors": len(lower)}
-
-
-def group_reg_floor(batch: Mapping[str, torch.Tensor], delta_d: float = DELTA_D,
-                    reg: float = GROUP_REG) -> dict[str, float]:
-    """Bounds on the smallest L_group for this batch: pull and push can be 0, the regularizer not.
-
-    With pull and push at 0, an instruction's F field means are pairwise >= 2 delta_d apart.
-    At most one mean can lie closer than delta_d to the origin, so mean |mu_f| >=
-    delta_d (F - 1) / F ("lower"); a regular simplex centred at the origin attains
-    2 delta_d sqrt((F - 1) / (2F)) ("attained"; fits in 16 dimensions for F <= 17). Both are
-    exact (0, or delta_d) for F <= 2. Returned values are reg times the mean over instructions
-    that have at least one field, as in group_loss; also "instructions" and "max_fields".
-    """
-    fid = batch["field_id"].cpu().numpy()
-    b = fid.shape[0]
-    fid = fid.reshape(b, fid.shape[1], -1)
-    instr_row = supcon_instr_row(batch).cpu().numpy()
-    lower, attained, max_f = [], [], 0
-    for w, starts in enumerate(_kept_instructions(batch)):
-        for s in starts:
-            ids = fid[w, instr_row[w] == s].ravel()
-            f = len(np.unique(ids[ids >= 0]))
-            if f == 0:
-                continue
-            max_f = max(max_f, f)
-            lower.append(delta_d * (f - 1) / f)
-            attained.append(2 * delta_d * math.sqrt((f - 1) / (2 * f)))
-    if not lower:
-        return {"lower": 0.0, "attained": 0.0, "instructions": 0, "max_fields": 0}
-    return {"lower": reg * float(np.mean(lower)), "attained": reg * float(np.mean(attained)),
-            "instructions": len(lower), "max_fields": max_f}
-
-
-@torch.no_grad()
-def evaluate_stage_b(model: nn.Module, batch: Mapping[str, torch.Tensor], *, accum: int = 1,
-                     precision: str = "bf16") -> dict[str, float]:
-    """Stage B terms, L_group's parts and the SupCon and L_group floors, without gradients.
-
-    Averaged over the same ``accum`` micro-batches a training step uses, so the numbers are on
-    the scale of the logged training loss (a floor of an average of micro-batch means is the
-    average of the micro-batch floors).
-    """
-    was_training = model.training
-    model.eval()
-    acc: dict[str, float] = {}
-    try:
-        for mb in micro_batches(batch, accum):
-            with autocast(mb["bits"].device, precision):
-                out = stage_b_forward(model, mb)
-            vals = {k: float(v) for k, v in stage_b_losses(out, mb).items()}
-            vals.update({f"group_{k}": float(v) for k, v in group_parts(out["grouping"], mb).items()})
-            sc, gr = supcon_floor(mb), group_reg_floor(mb)
-            vals.update(supcon_floor_lower=sc["lower"], supcon_floor=sc["attained"],
-                        group_floor_lower=gr["lower"], group_floor=gr["attained"])
-            for k, v in vals.items():
-                acc[k] = acc.get(k, 0.0) + v / accum
-    finally:
-        model.train(was_training)
-    return acc
 
 
 # --------------------------------------------------------------------------- Stage A

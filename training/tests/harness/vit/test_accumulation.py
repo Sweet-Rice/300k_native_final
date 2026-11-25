@@ -1,8 +1,7 @@
-"""Stage 0 integration: loader -> model -> Stage B losses -> optimizer step; schedule; gradient
-accumulation; loss floors; the cut rule on a real batch (when $AD_TRAIN_DATA is set)."""
+"""Synthetic Stage B windows (shared with test_stage_b), the learning-rate schedule, gradient
+accumulation, and the cut rule on a real batch (when $AD_TRAIN_DATA is set)."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import os
@@ -18,18 +17,16 @@ from harness.vit.data import (
     DATA_ENV, check_batch, load_split, make_batch, resolve_data_dir, window_set_from_records,
 )
 from harness.vit.losses import (
-    group_loss, instruction_cut, stage_b_losses, supcon_instr_row, supcon_loss,
+    instruction_cut, stage_b_losses,
 )
 from harness.vit.model import STAGE_B_HEADS, ViTConfig, ViTEncoder
 from harness.vit.train import (
-    accumulate_gradients, evaluate_stage_b, group_parts, group_reg_floor, lr_at, make_optimizer,
-    micro_batches, stage_b_forward, supcon_floor, train_step,
+    accumulate_gradients, lr_at, micro_batches, stage_b_forward,
 )
 
 W, K = 64, 2                      # 64-byte windows: 32 rows, two chunks of 16 rows
 ROWS = W // 2
 SMALL = ViTConfig(rows=ROWS, d=32, blocks=2, heads=2, masked_patch_head=False)
-SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "train_encoder.py"
 
 
 # --------------------------------------------------------------------------- synthetic records
@@ -103,81 +100,6 @@ def test_synthetic_records_satisfy_the_data_contract():
     assert bool(instruction_cut(batch["instr_row"], batch["cut"]).any(dim=1).all())
 
 
-# --------------------------------------------------------------------------- (a) a few steps
-
-def test_a_few_steps_reduce_the_loss_and_reach_every_parameter():
-    torch.manual_seed(0)
-    model = ViTEncoder(SMALL)
-    batch = synthetic_batch(range(4))
-    opt = make_optimizer(model, lr=1e-3)
-
-    model.zero_grad(set_to_none=True)
-    terms = accumulate_gradients(model, batch, precision="fp32")
-    assert all(math.isfinite(float(v)) for v in terms.values())
-    assert set(terms) == {"type", "group", "start", "len", "supcon", "total"}
-    assert all(float(terms[k]) > 0 for k in ("type", "group", "start", "len", "supcon"))
-    # Without a Stage A mask the mask token is unused; every other parameter gets a gradient.
-    for name, p in model.named_parameters():
-        if name == "embed.mask_token":
-            assert p.grad is None
-            continue
-        assert p.grad is not None, name
-        assert torch.isfinite(p.grad).all(), name
-        assert p.grad.abs().sum() > 0, name
-
-    results = [train_step(model, opt, batch, lr=1e-3, precision="fp32") for _ in range(8)]
-    for res in results:
-        assert all(math.isfinite(res[k]) for k in ("type", "group", "start", "len", "supcon", "total",
-                                                  "grad_norm"))
-        assert res["skipped"] == 0
-    after = evaluate_stage_b(model, batch, precision="fp32")
-    assert after["total"] < results[0]["total"]
-    assert after["total"] < float(terms["total"])
-
-
-def test_train_step_clips_and_reports_the_preclip_norm():
-    torch.manual_seed(0)
-    model = ViTEncoder(SMALL)
-    batch = synthetic_batch(range(2))
-    opt = make_optimizer(model, lr=0.0)
-    res = train_step(model, opt, batch, lr=0.0, precision="fp32", clip=1e-3)
-    model.zero_grad(set_to_none=True)
-    accumulate_gradients(model, batch, precision="fp32")
-    norm = torch.linalg.vector_norm(torch.stack(
-        [torch.linalg.vector_norm(p.grad) for p in model.parameters() if p.grad is not None]))
-    assert res["grad_norm"] == pytest.approx(float(norm), rel=1e-5)
-    assert res["grad_norm"] > 1e-3
-    assert res["lr"] == 0.0
-
-
-def test_muon_steps_reduce_the_loss_and_log_both_rates():
-    torch.manual_seed(0)
-    model = ViTEncoder(SMALL)
-    batch = synthetic_batch(range(4))
-    opt = make_optimizer(model, lr=1e-3, kind="muon", muon_lr=0.02)
-    start = evaluate_stage_b(model, batch, precision="fp32")["total"]
-    results = [train_step(model, opt, batch, lr={"adamw": 1e-3, "muon": 0.02}, precision="fp32")
-               for _ in range(8)]
-    assert all(r["skipped"] == 0 and math.isfinite(r["total"]) for r in results)
-    assert results[-1]["lr"] == 1e-3 and results[-1]["lr_muon"] == 0.02
-    assert evaluate_stage_b(model, batch, precision="fp32")["total"] < start
-    # The logged norm is the pre-clip global norm over all parameters, as with AdamW.
-    model.zero_grad(set_to_none=True)
-    accumulate_gradients(model, batch, precision="fp32")
-    norm = torch.linalg.vector_norm(torch.stack(
-        [torch.linalg.vector_norm(p.grad) for p in model.parameters() if p.grad is not None]))
-    res = train_step(model, opt, batch, lr={"adamw": 0.0, "muon": 0.0}, precision="fp32")
-    assert res["grad_norm"] == pytest.approx(float(norm), rel=1e-5)
-
-
-def test_bf16_step_is_finite():
-    torch.manual_seed(0)
-    model = ViTEncoder(SMALL)
-    batch = synthetic_batch(range(2))
-    res = train_step(model, make_optimizer(model, 1e-3), batch, precision="bf16")
-    assert all(math.isfinite(v) for v in res.values())
-
-
 # --------------------------------------------------------------------------- (b) schedule
 
 def test_lr_schedule():
@@ -247,84 +169,6 @@ def test_micro_batches_split_in_order():
     assert torch.equal(torch.cat([p["bits"] for p in parts]), batch["bits"])
     with pytest.raises(ValueError):
         micro_batches(batch, 3)
-
-
-# --------------------------------------------------------------------------- floors
-
-def _simplex(k: int, dim: int) -> torch.Tensor:
-    """k unit vectors with pairwise dot -1/(k-1), embedded in ``dim`` dimensions."""
-    v = torch.eye(k) - 1.0 / k
-    v = torch.nn.functional.normalize(v, dim=1)
-    return torch.cat([v, torch.zeros(k, dim - k)], dim=1)
-
-
-def test_supcon_floor_is_attained_by_a_class_simplex_and_bounds_random_vectors():
-    batch = synthetic_batch(range(4))
-    model = ViTEncoder(SMALL)
-    with torch.no_grad():
-        out = stage_b_forward(model, batch)
-    ib, ist = out["instr_batch"], out["instr_start"]
-    cls = batch["instr_class"][ib, ist]
-    z = torch.zeros(len(ib), 128)
-    for w in range(4):
-        sel = ib == w
-        classes = torch.unique(cls[sel])
-        vert = _simplex(len(classes), 128)
-        z[sel] = vert[torch.searchsorted(classes, cls[sel])]
-    args = (ib, ist, batch["instr_class"], batch["instr_row"], batch["cut"])
-    floor = supcon_floor(batch)
-    assert floor["anchors"] > 0
-    assert float(supcon_loss(z, *args)) == pytest.approx(floor["attained"], rel=1e-5)
-    assert floor["lower"] <= floor["attained"]
-    for seed in range(3):
-        rand = torch.nn.functional.normalize(torch.randn(len(ib), 128, generator=torch.Generator().manual_seed(seed)), dim=1)
-        assert float(supcon_loss(rand, *args)) >= floor["lower"]
-    assert float(supcon_loss(out["instr_embed"], *args)) >= floor["lower"]
-
-
-def test_group_parts_sum_to_the_loss_and_the_reg_floor_is_attained():
-    batch = synthetic_batch(range(4))
-    g = torch.randn(4, ROWS, 4, 4, 16, generator=torch.Generator().manual_seed(0))
-    parts = group_parts(g, batch)
-    total = group_loss(g, batch["field_id"], batch["instr_row"], batch["cut"])
-    assert float(sum(parts.values())) == pytest.approx(float(total), rel=1e-5)
-    assert all(float(v) > 0 for v in parts.values())
-    # Each field's bits on its vertex of a regular simplex with edge 3 centred at 0: pull and
-    # push vanish and the regularizer equals the "attained" floor.
-    fid = batch["field_id"]
-    ir = supcon_instr_row(batch)
-    g = torch.zeros_like(g)
-    for w in range(4):
-        for s in torch.unique(ir[w][ir[w] >= 0]).tolist():
-            rows = ir[w] == s
-            ids = torch.unique(fid[w][rows][fid[w][rows] >= 0])
-            f = len(ids)
-            verts = _simplex(f, 16) * (3.0 * math.sqrt((f - 1) / (2 * f)) if f > 1 else 0.0)
-            for j, i in enumerate(ids.tolist()):
-                mask = rows[:, None, None] & (fid[w] == i)
-                g[w][mask] = verts[j]
-    parts = group_parts(g, batch)
-    floor = group_reg_floor(batch)
-    assert float(parts["pull"]) == pytest.approx(0.0, abs=1e-6)
-    assert float(parts["push"]) == pytest.approx(0.0, abs=1e-6)
-    assert float(parts["reg"]) == pytest.approx(floor["attained"], rel=1e-4)
-    assert floor["lower"] <= floor["attained"]
-
-
-def test_level_counts_cover_every_level():
-    spec = importlib.util.spec_from_file_location("train_encoder", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    shares = (0.10, 0.20, 0.20, 0.25, 0.25)
-    assert mod.level_counts(64, shares) == [6, 13, 13, 16, 16]
-    assert mod.level_counts(5, shares) == [1, 1, 1, 1, 1]
-    assert sum(mod.level_counts(4, shares)) == 4
-    levels = np.repeat(np.arange(5), 100)
-    ix = mod.fixed_batch_indices(levels, 64, shares, seed=0)
-    assert np.bincount(levels[ix], minlength=5).tolist() == [6, 13, 13, 16, 16]
-    assert len(np.unique(ix)) == 64
-    assert np.array_equal(ix, mod.fixed_batch_indices(levels, 64, shares, seed=0))
-    assert mod.main(["--stage", "A", "--data", "/nonexistent"]) == 2
 
 
 # --------------------------------------------------------------------------- (d) real batch
