@@ -1,5 +1,6 @@
 # Large or machine-specific: kept locally, not in git
 toolchains/
+toolchains
 .tools
 **/images/
 **/_work/
