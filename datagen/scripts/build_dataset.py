@@ -1,90 +1,41 @@
 #!/usr/bin/env python3
-"""Turn scrambled corpus images into labeled training windows for the ViT encoder.
+"""Turn a flat corpus of firmware images into labeled training windows for the ViT encoder.
 
-Input is the tree written by ``scramble_corpus.py`` (``index.json`` format
-``ad-corpus-scrambled/1``); output is ``OUT/<split>/shard-NNNNN.npz`` plus ``OUT/dataset.json``.
-Record arrays and label rules are documented in ``harness.corpus.windows`` and
-``harness.corpus.labels``; ``dataset.json`` repeats them with every parameter, the split
-assignment of seeds and program groups, per-split counts and the ladder coverage.
+Input: ``--corpus DIR`` of ``<stem>.bin`` + ``<stem>.ranges.json`` (from build_corpus.py).
+Output: ``OUT/{train,seen}/shard-NNNNN.npz``, ``OUT/encodings.npz`` and ``OUT/dataset.json``
+(every parameter, the split assignment, counts, quotas and coverage). Record arrays and label
+rules are documented in ``harness.corpus.windows`` and ``harness.corpus.labels``.
 
-Splits (evaluation.md) are decided before any window is sampled:
+Planning: the identity lane (L0, real RV32IMC) plus, per pass, one virtual template per
+scrambler lane (levels 0-4, plain and randomized) holding every image. Virtual templates are
+never scrambled; they key window positions and quotas.
 
-- A held-out seed is held out at every scrambler level and randomize setting (levels of one
-  seed share codebooks). A held-out program group is held out in every encoding.
-- ``heldout_both``: held-out seed and group. ``heldout_encodings``: held-out seed only.
-  ``heldout_programs``: held-out group only. Windows of seen seeds and groups go to ``train``,
-  except a ``--seen-frac`` share drawn per window that goes to ``seen``.
-- The identity lane (L0, seed null) is real RV32IMC, not a scrambler encoding, so it is never an
-  encoding hold-out: its windows go to ``train``/``seen``, or to ``heldout_programs`` when the
-  image's group is held out.
-- A held-out project (``--heldout-projects``, purposeful tier only) holds out every group of the
-  project. Groups linked by a shared program-level ``related`` tag form one component and are
-  held out together. A group that is not held out but shares a tag with a held-out project
-  (or is named by one) is quarantined: it gets no windows in any split.
-- ``--heldout-programs-tiers T,...`` restricts the ``--heldout-programs`` FRAC draw to linked
-  components whose groups are all in those tiers (e.g. ``pretraining``, so purposeful projects
-  are held out by project only); an explicit FILE list is not affected. When given, the tier
-  list is part of ``holdout_sets`` (and so of the hold-out fingerprint).
-- Source-level deduplication (plan time, through the excluded-origin share test): a source
-  file (sha256) found in several projects is kept in one owner project only; ``common`` and
-  ``nolibc`` sources, linked into every program of a project, are kept in one group only.
+Splits are decided before any window is sampled. Held-out program groups (``--heldout-programs``
+FRAC|FILE, linked groups together) and projects (``--heldout-projects``, purposeful tier) get no
+windows here (the eval set is built separately); groups sharing a tag with a held-out project are
+quarantined; ``--exclude-groups`` drops whole linked components. Other windows go to ``train``,
+except a ``--seen-frac`` share drawn per window that goes to ``seen``. Sources found in several
+projects are kept in one owner project (``common``/``nolibc`` sources in one group).
 
-Budgeted sampling (``--target-windows N``; without it sampling is as before: ``--windows-per-image``
-overlapping random windows or ``--stride``):
+Budget (``--target-windows N``): no byte of an (encoding, image) is in two windows. Capacity
+is measured once per image on its plain code rows (``sample_disjoint`` unbounded); N is split
+tier -> project (``--project-cap``) -> level -> profile -> task (``allocate``). Tier weights and
+the project cap are hard limits, level weights soft (see ``level_shares`` in dataset.json).
 
-- No byte of an (encoding, image) is in two windows (``WindowSampler.sample_disjoint``);
-  ``--verify`` checks this for budgeted datasets.
-- Capacity is measured, not estimated: a pre-pass loads every train-side task and runs
-  ``sample_disjoint`` unbounded with the task's own generator; the count it realises is the
-  task's capacity. N is split tier -> project (``--project-cap``) -> level -> profile -> task
-  (see ``allocate``) with no task asked for more than its capacity; the build pass then reruns
-  the sampler with the same generator, which yields a prefix of the probed sequence, so a run
-  writes exactly the placed quota (N, or N minus the reported shortfall).
-- The pre-pass loads code rows only (an ordinary mapping's rows come from its validated code
-  ranges); every mapping text is validated once per run (``labels.ValidatedMappings``: the
-  build pass and ``--verify`` reuse the validation of byte-identical text). ``--capacity-cache
-  FILE`` stores measured capacities across runs (see ``capacity_cache_key``); it never changes
-  the output.
-- Held-out tasks get ``min(--windows-per-image, capacity)`` disjoint windows each.
-- Tier weights and ``--project-cap`` are hard limits. Level weights are soft: quota a level
-  cannot fill (scarce, or no tasks in the project) moves to the project's other levels in
-  proportion to their weights, then to other projects of the tier, and only then is shortfall.
-  ``level_shares`` in ``dataset.json`` (and the stderr table) gives requested versus achieved
-  share per level, overall and per tier; a weighted level with no available tasks is a warning.
-- A run is one of: a training stage (``--emit train,seen --train-seeds ...``) or the evaluation
-  set (``--emit heldout``); ``--disjoint-from`` checks a stage against earlier ones. The identity
-  lane (seed -1) may be shared between stages only when both runs pass ``--share-identity``.
+Fresh encodings: every scrambled window is written in its own new encoding (a seed from its
+slot, ``FRESH_SEED_SCHEME``), applied to that window's image alone in memory; the identity lane
+is written unchanged. Seeds and language_ids must be new (not held out, not in any
+``--disjoint-encodings-from`` dataset); a violation stops the build with exit status 3.
+``--verify`` derives every encoding again from its recorded seed, level and image.
 
-Fresh encodings (``--fresh-encodings``, with ``--target-windows`` and ``--emit train,seen``):
-
-- Planning, quotas, window positions of ordinary templates and train/seen draws are those of the
-  same run without the flag; the identity lane (L0) is written unchanged. Every scrambled window
-  is then written in its own fresh encoding: a new seed at the template's scrambler level and
-  randomize setting, applied to that window's image alone, scrambled in memory by
-  ``scramble_corpus.py``'s code (``scramble_image``; ``scramble_corpus.py --seeds S --levels L
-  --randomize on|off --images STEM`` writes the same image to disk). A randomized template's
-  windows are each sampled in their own fresh layout.
-- Seeds come from fixed per-window slots (``FRESH_SEED_SCHEME``); held-out seeds, seeds of
-  --disjoint-from datasets and little-endian level-1 seeds are skipped. Every written
-  language_id must be new (not another window's, not in a --disjoint-from dataset, not in the
-  scrambled input); a violation stops the build with exit status 3.
-- ``dataset.json`` then lists encodings in ``encodings.npz`` (one row per encoding) instead of
-  inline; ``template_encodings`` is the planned list; ``fresh_encodings`` documents the scheme.
-  --disjoint-from reads datasets of either shape. ``--verify`` derives every fresh encoding again
-  from its recorded seed, level, randomize setting and image.
-
-Metadata keys missing from older trees (project, tier, related, sources, ...) disable the
-corresponding feature; such trees split exactly as before except for the rng streams (below).
-
-Exit status: 0 on success, 1 when ``--verify`` finds errors, 2 on bad arguments or inputs, 3 when a
-fresh-encoding rule is violated.
+Exit status: 0 success, 1 ``--verify`` errors, 2 bad arguments or inputs, 3 fresh-encoding rule
+violated.
 """
 from __future__ import annotations
 
 import argparse
 import functools
 import hashlib
-import importlib.util
 import json
 import multiprocessing
 import os
@@ -98,14 +49,15 @@ from typing import Any, Sequence
 import numpy as np
 
 from harness.corpus.labels import (
-    CLASS_NAMES, FIELD_TYPE_NAMES, PADDING_CLASS, CodeRows, LoadedImage, OffsetMap, ValidatedMappings,
-    label_transformed_image, load_identity_image, load_scrambled_image, mapping_path, merge_intervals,
+    CLASS_NAMES, FIELD_TYPE_NAMES, PADDING_CLASS, CodeRows, LoadedImage, OffsetMap,
+    label_transformed_image, load_identity_image, merge_intervals,
 )
 from harness.corpus.windows import (
-    RECORD_FIELDS, ShardWriter, WindowSampler, assemble_record, load_shard, verify_record, write_npz,
+    RECORD_FIELDS, Chunk, ShardWriter, WindowSampler, assemble_record, load_shard, verify_record, write_npz,
 )
+from harness.scrambler import analyze_image, build_mapping, language_id, transform_image
 from harness.scrambler import backend as scrambler_backend
-from harness.scrambler.image import load_code_map
+from harness.scrambler.image import CodeMap, load_code_map
 from harness.scrambler.mapping import LANGUAGE_PREFIX
 
 DATASET_FORMAT = "ad-training-windows/1"
@@ -129,18 +81,6 @@ FRESH_REJECT_REASONS = ("heldout_seed", "disjoint_from_seed", "level1_little_end
                         "randomized_transform_error", "randomized_capacity_0")
 
 
-def _scramble_corpus():
-    """``scripts/scramble_corpus.py`` as a module (fresh encodings are scrambled by its code)."""
-    module = sys.modules.get("scramble_corpus")
-    if module is None:
-        path = Path(__file__).resolve().parent / "scramble_corpus.py"
-        spec = importlib.util.spec_from_file_location("scramble_corpus", path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["scramble_corpus"] = module
-        spec.loader.exec_module(module)
-    return module
-
-
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
@@ -149,147 +89,75 @@ def log(msg: str) -> None:
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="build_dataset.py", description=__doc__.split("\n\n")[0])
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--corpus", type=Path, metavar="DIR",
-                     help="template-free: plan directly from a flat corpus directory of <stem>.bin + "
-                          "<stem>.ranges.json (implies --fresh-encodings)")
-    src.add_argument("--scrambled", type=Path, metavar="DIR", help="scramble_corpus.py output (template mode)")
+    p.add_argument("--corpus", type=Path, required=True, metavar="DIR",
+                   help="flat corpus directory of <stem>.bin + <stem>.ranges.json")
+    p.add_argument("--out", type=Path, required=True, metavar="DIR", help="output directory (must be empty)")
     p.add_argument("--disjoint-encodings-from", action="append", default=[], type=Path, metavar="DIR",
-                   help="fresh seeds and language_ids must not be any encoding (seed or language_id) this "
-                        "dataset lists; unlike --disjoint-from, its hold-out sets need not match (repeatable)")
+                   help="fresh seeds and language_ids must not be any encoding this dataset lists (repeatable)")
     p.add_argument("--heldout-superset-of", action="append", default=[], type=Path, metavar="DIR",
                    help="fail unless this run holds out every program group and project that this "
                         "dataset's holdout_sets name (repeatable)")
     p.add_argument("--plan-only", action="store_true",
-                   help="stop after planning and the capacity pre-pass; log the budget (placed, shortfall, levels)")
+                   help="stop after planning and the capacity pre-pass; log the budget")
     p.add_argument("--passes", type=int, default=4, metavar="N",
-                   help="--corpus: independent placements per (image, scrambler lane) (virtual templates)")
+                   help="independent placements per (image, scrambler lane)")
     p.add_argument("--no-skip-nolibc-twins", dest="skip_nolibc_twins", action="store_false",
-                   help="--corpus: keep nolibc images whose hosted twin exists in plain lanes and the identity lane")
-    p.add_argument("--out", type=Path, required=True, metavar="DIR", help="output directory (must be empty)")
+                   help="keep nolibc images whose hosted twin exists in plain lanes and the identity lane")
     p.add_argument("--window-bytes", type=int, default=1024)
     p.add_argument("--align", type=int, default=8, help="window/chunk alignment and chunk size quantum")
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--windows-per-image", type=int, metavar="N",
-                      help="random windows per (encoding, image) (default 64)")
-    mode.add_argument("--stride", type=int, metavar="BYTES", help="sliding single-chunk windows")
     p.add_argument("--max-chunks", type=int, default=1, metavar="K",
                    help="random windows pack 1..K chunks of one image")
     p.add_argument("--min-code-rows", type=float, default=0.5, metavar="FRAC",
                    help="minimum share of window rows that are code")
     p.add_argument("--exclude-origin", action="append", default=[], metavar="ORIGIN",
                    help="skip windows whose code rows are mostly from regions of this origin (repeatable)")
-    p.add_argument("--heldout-seeds", default="0", metavar="FRAC|FILE")
+    p.add_argument("--heldout-seeds", default="0", metavar="FRAC|FILE",
+                   help="seeds no fresh encoding may use (FILE); recorded in dataset.json")
     p.add_argument("--heldout-projects", default="0", metavar="FRAC|FILE",
                    help="hold out every group of these projects; FRAC draws over purposeful-tier "
                         "projects only; FILE names projects, each must exist and be purposeful")
     p.add_argument("--heldout-programs", default="0", metavar="FRAC|FILE",
-                   help="hold out program groups; linked groups (shared program-level related tag) "
-                        "are held out together; FRAC counts linked components")
+                   help="hold out program groups (linked groups together); FRAC counts linked components")
     p.add_argument("--heldout-programs-tiers", metavar="TIER,...",
                    help="restrict the --heldout-programs FRAC draw to linked components all of whose "
-                        "groups are in these corpus tiers (comma list; 'untiered' = images without a "
-                        "tier; default: every tier); a FILE list is not affected")
+                        "groups are in these tiers ('untiered' = no tier)")
     p.add_argument("--exclude-groups", type=Path, metavar="FILE",
-                   help="drop these program groups (one per line, '#' comments) from this build: no "
-                        "windows in any split, like quarantine, but not part of holdout_sets. Applied "
-                        "after the hold-out draws (which it does not change); every listed group must "
-                        "exist and the list must be closed under linkage (whole linked components); "
-                        "listed groups that are held out or quarantined anyway are ignored. Used to "
-                        "build stages over disjoint program sets (split_programs.py)")
+                   help="drop these program groups (one per line, '#' comments): no windows, not part of "
+                        "holdout_sets; the list must be closed under linkage (split_programs.py)")
     p.add_argument("--seen-frac", type=float, default=0.05, metavar="FRAC",
-                   help="share of seen-seed, seen-program windows routed to the 'seen' split")
+                   help="share of windows routed to the 'seen' split")
     p.add_argument("--split-seed", type=int, default=0,
-                   help="seeds, projects and groups each draw from their own stream "
-                        "default_rng([split_seed, 0|1|2]), so one universe changing never moves "
-                        "another draw (this changed the group draw of a given seed from earlier "
-                        "versions, which drew seeds and groups from one stream)")
+                   help="seeds, projects and groups draw from default_rng([split_seed, 0|1|2])")
     p.add_argument("--shard-size", type=int, default=4096)
     p.add_argument("--rng-seed", type=int, default=0)
     p.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
-                   help="worker processes (default and upper limit: the machine's hardware threads; "
-                        "the output does not depend on it)")
+                   help="worker processes (at most the hardware threads; the output does not depend on it)")
     p.add_argument("--verify", action="store_true", help="verify every shard after writing")
     p.add_argument("--verify-only", action="store_true", help="only verify an existing --out")
-    budget = p.add_argument_group("budgeted sampling (see 'Budgeted sampling' in the module docstring)")
-    budget.add_argument("--target-windows", type=int, metavar="N",
-                        help="write N train+seen windows, no byte of an (encoding, image) used twice; "
-                             "held-out tasks get min(--windows-per-image, capacity) disjoint windows")
-    budget.add_argument("--tier-weights", metavar="TIER=W,...",
-                        help="share of the target per corpus tier (unnamed tiers get 0; default: "
-                             "proportional to eligible code bytes)")
-    budget.add_argument("--project-cap", type=float, default=1.0, metavar="F",
-                        help="largest share of its tier's quota one project may take (default 1.0)")
-    budget.add_argument("--level-weights", metavar="L0=W,...",
-                        help="share of a project's quota per ladder level, soft: what a level cannot "
-                             "fill goes to the project's other levels (unnamed levels get 0; "
-                             "default: proportional to the project's tasks per level)")
-    budget.add_argument("--profile-weights", metavar="NAME=W,...",
-                        help="multiplier on a build profile's byte share (default 1; 0 excludes it)")
-    budget.add_argument("--capacity-cache", type=Path, metavar="FILE",
-                        help="reuse pre-pass capacities from FILE and append new ones (created if "
-                             "missing); keyed by encoding directory, stem, the image and mapping "
-                             "files' size and mtime, and every parameter and interval a capacity "
-                             "depends on, so it can be shared between runs and stages")
-    p.add_argument("--train-seeds", metavar="A:B|LIST|FILE",
-                   help="train-side encodings use only these seeds (A:B = A <= seed < B; LIST = comma "
-                        "separated; FILE = JSON list or whitespace separated, e.g. one per line); "
-                        "-1 names the identity "
-                        "lane, which is left out when this flag is given without it (write "
-                        "--train-seeds=-1,... so the value is not read as an option); seeds neither "
-                        "listed nor held out are ignored")
-    p.add_argument("--emit", choices=("all", "train,seen", "heldout"), default="all",
-                   help="splits to write (heldout = heldout_encodings, heldout_programs, heldout_both)")
+    p.add_argument("--target-windows", type=int, metavar="N", help="train+seen windows to write")
+    p.add_argument("--tier-weights", metavar="TIER=W,...",
+                   help="share of the target per corpus tier (default: proportional to eligible code bytes)")
+    p.add_argument("--project-cap", type=float, default=1.0, metavar="F",
+                   help="largest share of its tier's quota one project may take")
+    p.add_argument("--level-weights", metavar="L0=W,...",
+                   help="soft share of a project's quota per ladder level (default: per its tasks)")
+    p.add_argument("--profile-weights", metavar="NAME=W,...",
+                   help="multiplier on a build profile's byte share (default 1; 0 excludes it)")
+    p.add_argument("--emit", choices=("train,seen",), default="train,seen", help=argparse.SUPPRESS)
     p.add_argument("--stage", metavar="NAME", help="label stored in dataset.json")
-    p.add_argument("--disjoint-from", action="append", default=[], type=Path, metavar="DIR",
-                   help="fail unless this run shares no train seed or train language_id with the "
-                        "dataset in DIR and has the same hold-out sets (repeatable)")
     p.add_argument("--share-identity", action="store_true",
-                   help="allow the identity lane (seed -1, L0, real RV32IMC) to be shared with a "
-                        "--disjoint-from dataset that was also built with this flag; every other "
-                        "seed and language_id must still be disjoint")
-    fresh = p.add_argument_group("fresh encodings (see 'Fresh encodings' in the module docstring)")
-    fresh.add_argument("--fresh-encodings", action="store_true",
-                       help="plan as without the flag, then write every scrambled train/seen window in "
-                            "its own fresh encoding (a new seed at the template's scrambler level and "
-                            "randomize setting, scrambled in memory); needs --target-windows and "
-                            "--emit train,seen")
-    fresh.add_argument("--fresh-seed-base", "--seed-base", dest="fresh_seed_base", type=int, default=FRESH_SEED_BASE, metavar="N",
-                       help=f"first fresh seed (default {FRESH_SEED_BASE}); window slot s tries seeds "
-                            f"N + s * R .. N + s * R + R - 1 (R = --seed-retries)")
-    fresh.add_argument("--seed-retries", dest="fresh_seed_retries", type=int, default=FRESH_RETRIES, metavar="R",
-                       help=f"seeds per window slot (default {FRESH_RETRIES}); recorded in dataset.json "
-                            "(fresh_encodings.retries_per_slot), which --verify reads")
+                   help="recorded in dataset.json: the identity lane may be shared with other datasets")
+    p.add_argument("--fresh-seed-base", "--seed-base", dest="fresh_seed_base", type=int, default=FRESH_SEED_BASE,
+                   metavar="N", help="first fresh seed; window slot s tries seeds N + s * R .. N + s * R + R - 1")
+    p.add_argument("--seed-retries", dest="fresh_seed_retries", type=int, default=FRESH_RETRIES, metavar="R",
+                   help="seeds per window slot (recorded in dataset.json)")
     args = p.parse_args(argv)
-    if args.corpus is not None:
-        args.fresh_encodings = not args.verify_only  # --verify-only reads the mode from dataset.json
-        if args.passes < 1:
-            raise UsageError("--passes must be >= 1")
-        if args.train_seeds is not None or args.capacity_cache is not None:
-            raise UsageError("--train-seeds and --capacity-cache are template-mode options")
-    args.root = args.corpus if args.corpus is not None else args.scrambled
-    if args.fresh_encodings:
-        if args.target_windows is None:
-            raise UsageError("--fresh-encodings needs --target-windows")
-        if args.emit != "train,seen":
-            raise UsageError("--fresh-encodings needs --emit train,seen (held-out sets keep their encodings)")
-        if args.fresh_seed_base < 0:
-            raise UsageError("--fresh-seed-base must be >= 0")
-        if args.fresh_seed_retries < 1:
-            raise UsageError("--seed-retries must be >= 1")
-    elif args.fresh_seed_base != FRESH_SEED_BASE or args.fresh_seed_retries != FRESH_RETRIES:
-        raise UsageError("--fresh-seed-base and --seed-retries need --fresh-encodings")
-    if args.stride is None and args.windows_per_image is None:
-        args.windows_per_image = 64
-    if args.target_windows is not None:
-        if args.stride is not None:
-            raise UsageError("--target-windows and --stride are exclusive")
-        if args.target_windows < 0:
-            raise UsageError("--target-windows must be >= 0")
-    elif any(v is not None for v in (args.tier_weights, args.level_weights, args.profile_weights,
-                                     args.capacity_cache)) or args.project_cap != 1.0:
-        raise UsageError("--tier-weights, --project-cap, --level-weights, --profile-weights and "
-                         "--capacity-cache need --target-windows")
+    if args.passes < 1:
+        raise UsageError("--passes must be >= 1")
+    if not args.verify_only and (args.target_windows is None or args.target_windows < 0):
+        raise UsageError("--target-windows N (>= 0) is required")
+    if args.fresh_seed_base < 0 or args.fresh_seed_retries < 1:
+        raise UsageError("--fresh-seed-base must be >= 0 and --seed-retries >= 1")
     if not 0 < args.project_cap <= 1:
         raise UsageError("--project-cap must be in (0, 1]")
     args.tier_weight_map = _weights(args.tier_weights, "--tier-weights")
@@ -298,21 +166,17 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         try:
             args.level_weight_map = {f"L{_design_level(k)}": v for k, v in args.level_weight_map.items()}
         except UsageError:
-            raise UsageError(f"--level-weights: levels are L0..L4") from None
+            raise UsageError("--level-weights: levels are L0..L4") from None
     args.profile_weight_map = _weights(args.profile_weights, "--profile-weights", allow_all_zero=True)
     if args.align <= 0 or args.align % 2:
         raise UsageError("--align must be a positive multiple of 2")
     if args.window_bytes <= 0 or args.window_bytes % args.align:
         raise UsageError("--window-bytes must be a positive multiple of --align")
-    if args.stride is not None and (args.stride <= 0 or args.stride % args.align):
-        raise UsageError("--stride must be a positive multiple of --align")
-    if args.windows_per_image is not None and args.windows_per_image < 0:
-        raise UsageError("--windows-per-image must be >= 0")
     if not 1 <= args.max_chunks <= min(255, args.window_bytes // args.align):
         raise UsageError("--max-chunks must be in 1..min(255, window_bytes/align)")
     if not 0 <= args.min_code_rows <= 1 or not 0 <= args.seen_frac <= 1:
         raise UsageError("--min-code-rows and --seen-frac must be in [0, 1]")
-    args.jobs = min(args.jobs, os.cpu_count() or 1)  # never more workers than hardware threads
+    args.jobs = min(args.jobs, os.cpu_count() or 1)
     if args.shard_size <= 0 or args.jobs <= 0:
         raise UsageError("--shard-size and --jobs must be positive")
     if args.split_seed < 0:
@@ -344,33 +208,6 @@ def _weights(spec: str | None, flag: str, allow_all_zero: bool = False) -> dict[
     if not allow_all_zero and not any(out.values()):
         raise UsageError(f"{flag}: every weight is 0")
     return out
-
-
-def _train_seeds(spec: str, universe: list[int]) -> tuple[set[int], dict[str, Any]]:
-    """``A:B`` (A <= seed < B), a comma list or a file -> the listed seeds and a description."""
-    path = Path(spec)
-    try:
-        if path.is_file():
-            text = path.read_text(encoding="utf-8")
-            try:
-                items = json.loads(text)
-                if not isinstance(items, list):
-                    raise ValueError
-            except ValueError:
-                items = text.split()
-            listed, source = {int(x) for x in items}, {"source": "file", "file": spec}
-        elif ":" in spec:
-            lo, hi = (int(x) for x in spec.split(":", 1))
-            listed = {s for s in universe if lo <= s < hi} | ({-1} if lo <= -1 < hi else set())
-            source = {"source": "range", "range": [lo, hi]}
-        else:
-            listed, source = {int(x) for x in spec.split(",") if x.strip()}, {"source": "list"}
-    except (TypeError, ValueError):
-        raise UsageError(f"--train-seeds {spec!r}: want A:B, a comma list of integers or a file") from None
-    if any(s < -1 for s in listed):
-        raise UsageError("--train-seeds: seeds are >= 0 (-1 = identity lane)")
-    return listed, {**source, "seeds": sorted(listed),
-                    "absent_from_input": sorted(s for s in listed if s != -1 and s not in universe)}
 
 
 def _holdout(spec: str, universe: list, kind: str, rng: np.random.Generator) -> tuple[list, dict[str, Any]]:
@@ -419,16 +256,6 @@ def _design_level(value: Any) -> int:
     if isinstance(value, str) and value[:1] in "Ll" and value[1:].isdigit():
         return int(value[1:])
     raise UsageError(f"unrecognized ladder level {value!r}")
-
-
-def load_index(scrambled: Path) -> dict[str, Any]:
-    path = scrambled / "index.json"
-    if not path.is_file():
-        raise UsageError(f"{path} not found")
-    index = json.loads(path.read_text(encoding="utf-8"))
-    if index.get("format") != INDEX_FORMAT:
-        raise UsageError(f"{path}: format {index.get('format')!r} != {INDEX_FORMAT!r}")
-    return index
 
 
 VIRTUAL_SEED_BASE = 2_140_000_000  # corpus mode: virtual template seed of pass p (never scrambled)
@@ -517,62 +344,20 @@ def plan(index: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
             "sources": corpus.get("sources") or [],
         })
     by_stem = {img["stem"]: img for img in images}
-    rows = []
-    for row in index["encodings"]:
+    encodings = []
+    for row in sorted(index["encodings"], key=lambda e: e["dir"]):
         identity = row["seed"] is None
-        rows.append({
-            "dir": row["dir"], "identity": identity,
+        encodings.append({
+            "encoding_id": len(encodings), "dir": row["dir"], "identity": identity,
             "seed": -1 if identity else int(row["seed"]),
             "scrambler_level": -1 if identity else int(row["scrambler_level"]),
             "randomize": bool(row.get("randomize", False)),
             "level": _design_level(row["level"]), "language_id": row.get("language_id"),
             "images": sorted(row["images"]),
         })
-        for stem in row["images"]:
-            if stem not in by_stem:
-                raise UsageError(f"encoding {row['dir']} lists unknown image {stem!r}")
-
-    # Two directories with one language_id are one ISA, so the same source image has identical
-    # bytes and labels in both (e.g. scrambler level 1 whose parcel order came out little-endian
-    # equals level 0 of the same seed). Count each (ISA, image) once: keep the lowest scrambler
-    # level (then seed, randomize, dir) and drop the duplicate's already-covered images.
-    kept, skipped_encodings = [], []
-    covered: dict[str, tuple[str, set[str]]] = {}
-    for enc in sorted(rows, key=lambda e: (e["scrambler_level"], e["seed"], e["randomize"], e["dir"])):
-        lang = enc["language_id"]
-        if enc["identity"] or lang is None:
-            kept.append(enc)
-            continue
-        if lang not in covered:
-            covered[lang] = (enc["dir"], set(enc["images"]))
-            kept.append(enc)
-            continue
-        first_dir, first_images = covered[lang]
-        duplicate = [s for s in enc["images"] if s in first_images]
-        remaining = [s for s in enc["images"] if s not in first_images]
-        skipped_encodings.append({
-            "dir": enc["dir"], "seed": enc["seed"], "scrambler_level": enc["scrambler_level"],
-            "randomize": enc["randomize"], "language_id": lang, "duplicate_of": first_dir,
-            "reason": "duplicate_language_id", "skipped_images": len(duplicate),
-            "kept_images": len(remaining)})
-        if remaining:
-            first_images.update(remaining)
-            kept.append({**enc, "images": remaining})
-    encodings = []
-    for enc in sorted(kept, key=lambda e: e["dir"]):
-        encodings.append({"encoding_id": len(encodings), **enc})
-    skipped_encodings.sort(key=lambda e: e["dir"])
-
     seeds = sorted({e["seed"] for e in encodings if not e["identity"]})
     held_seeds, seed_info = _holdout(args.heldout_seeds, seeds, "seed", _stream(args.split_seed, "seeds"))
     held_seed_set = set(held_seeds)
-    train_set, train_info = None, None
-    if args.train_seeds is not None:
-        train_set, train_info = _train_seeds(args.train_seeds, seeds)
-        clash = sorted(train_set & held_seed_set)
-        if clash:
-            raise UsageError(f"--train-seeds lists held-out seeds {clash}")
-    emitted = EMIT[args.emit]
     groups = _plan_groups(images, args)
     held_group_set, quarantined = set(groups["held_all"]), groups["quarantined"]
     excluded_groups = set(groups["excluded"])
@@ -580,7 +365,7 @@ def plan(index: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
 
     tasks = []
     skipped_quarantine = 0
-    skipped_selection = {"not_train_seed": 0, "not_emitted": 0}
+    skipped_selection = {"not_emitted": 0}
     if excluded_groups:
         skipped_selection["excluded_group"] = 0
     for enc in encodings:
@@ -592,23 +377,11 @@ def plan(index: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
             if img["group"] in excluded_groups:
                 skipped_selection["excluded_group"] += 1
                 continue
-            seed_out = not enc["identity"] and enc["seed"] in held_seed_set
-            group_out = img["group"] in held_group_set
-            if seed_out and group_out:
-                split = "heldout_both"
-            elif seed_out:
-                split = "heldout_encodings"
-            elif group_out:
-                split = "heldout_programs"
-            else:
-                split = None  # train / seen, drawn per window
-            if not seed_out and train_set is not None and enc["seed"] not in train_set:
-                skipped_selection["not_train_seed"] += 1
+            if (not enc["identity"] and enc["seed"] in held_seed_set) or img["group"] in held_group_set:
+                skipped_selection["not_emitted"] += 1  # held-out windows belong to the eval set
                 continue
-            if (split or "train") not in emitted:
-                skipped_selection["not_emitted"] += 1
-                continue
-            tasks.append({"encoding": enc, "image": img, "split": split})
+            tasks.append({"encoding": enc, "image": img, "split": None})
+    tasks.sort(key=lambda t: (t["image"]["image_id"], t["encoding"]["encoding_id"]))  # packed jobs share a source
     splits = {
         "seeds": {"heldout": held_seeds, "seen": [s for s in seeds if s not in held_seed_set], **seed_info},
         "projects": groups["projects"],
@@ -626,27 +399,20 @@ def plan(index: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
                  "--heldout-programs (with its linked component) or when its project is held out. "
                  "Quarantined groups get no windows."),
         "streams": "seeds: default_rng([split_seed, 0]); projects: [split_seed, 1]; groups: [split_seed, 2]",
-        "train_seeds": train_info,
-        "emit": sorted(emitted),
+        "train_seeds": None,
+        "emit": ["seen", "train"],
     }
     holdout_sets = {"seeds": held_seeds, "projects": groups["projects"]["heldout"],
                     "groups": groups["held_all"], "quarantined_groups": sorted(quarantined)}
-    if getattr(args, "heldout_programs_tier_list", None) is not None:
-        # Only when given, so datasets built without the flag keep their fingerprint.
+    if args.heldout_programs_tier_list is not None:
         holdout_sets["heldout_programs_tiers"] = list(args.heldout_programs_tier_list)
-    side = [t["encoding"] for t in tasks if t["split"] is None]
+    side = [t["encoding"] for t in tasks]
     train_side = {"seeds": sorted({e["seed"] for e in side}),
                   "language_ids": sorted({e["language_id"] for e in side if e["language_id"] is not None})}
-    if index.get("virtual"):  # --corpus: an image's tasks next to each other, so packed jobs reuse its source
-        tasks.sort(key=lambda t: (t["image"]["image_id"], t["encoding"]["encoding_id"]))
     return {"images": images, "encodings": encodings, "tasks": tasks, "splits": splits,
-            "skipped_encodings": skipped_encodings, "skipped_quarantine": skipped_quarantine,
+            "skipped_quarantine": skipped_quarantine,
             "skipped_selection": skipped_selection, "dedup": dedup, "holdout_sets": holdout_sets,
             "holdout_fingerprint": holdout_fingerprint(holdout_sets), "train_side": train_side}
-
-
-EMIT = {"all": frozenset(SPLITS), "train,seen": frozenset(("train", "seen")),
-        "heldout": frozenset(("heldout_encodings", "heldout_programs", "heldout_both"))}
 
 
 def holdout_fingerprint(sets: dict[str, list]) -> str:
@@ -691,68 +457,6 @@ def dataset_encoding_sets(directory: Path, document: dict[str, Any]) -> dict[str
             "all_seeds": train_seeds | {int(e["seed"]) for e in listed if e.get("seed") is not None},
             "all_language_ids": train_lids | {e["language_id"] for e in listed if e.get("language_id")},
             "identity_language_ids": identity}
-
-
-def check_disjoint_from(planned: dict[str, Any], dirs: Sequence[Path],
-                        share_identity: bool = False, fresh: bool = False) -> list[dict[str, Any]]:
-    """Raise UsageError unless every dataset in ``dirs`` is a proper partner of this run.
-
-    The identity lane (seed -1 and any language_id of an identity encoding) may be shared only
-    when this run and the other dataset were both built with ``--share-identity``; each entry
-    returned says whether it is (``identity_lane_shared``). With ``fresh`` (``--fresh-encodings``)
-    only the identity lane of this run's train side is written in a planned encoding, so only it
-    is compared here; the fresh seeds and language_ids are checked against ``fresh_forbidden``
-    as they are drawn and written. Each entry also carries the other dataset's encoding sets
-    under ``_sets`` (removed before it is stored).
-    """
-    mine_identity = {e["language_id"] for e in planned["encodings"]
-                     if e["identity"] and e["language_id"] is not None}
-    mine = planned["train_side"]
-    if fresh:
-        mine = {"seeds": [s for s in mine["seeds"] if s == IDENTITY_SEED],
-                "language_ids": [lid for lid in mine["language_ids"] if lid in mine_identity]}
-    checked = []
-    for d in dirs:
-        path = Path(d) / "dataset.json"
-        if not path.is_file():
-            raise UsageError(f"--disjoint-from {d}: {path} not found")
-        other = json.loads(path.read_text(encoding="utf-8"))
-        if "holdout_fingerprint" not in other or "train_side" not in other:
-            raise UsageError(f"--disjoint-from {d}: dataset.json has no holdout_fingerprint/train_side "
-                             "(written by an older version)")
-        sets = dataset_encoding_sets(Path(d), other)
-        problems = []
-        if other["holdout_fingerprint"] != planned["holdout_fingerprint"]:
-            theirs = other.get("holdout_sets", {})
-            differ = sorted(k for k in planned["holdout_sets"] if theirs.get(k) != planned["holdout_sets"][k])
-            problems.append(f"hold-out sets differ ({', '.join(differ) or 'fingerprint'})")
-        theirs_flag = bool(other.get("parameters", {}).get("share_identity"))
-        both = share_identity and theirs_flag
-        identity_keys = {"seeds": {IDENTITY_SEED},
-                         "language_ids": mine_identity | sets["identity_language_ids"]}
-        identity_shared = False
-        theirs = {"seeds": sets["train_seeds"], "language_ids": sets["train_language_ids"]}
-        for key in ("seeds", "language_ids"):
-            shared = theirs[key] & set(mine[key])
-            lane = shared & identity_keys[key]
-            if lane and both:
-                identity_shared = True
-                shared -= lane
-            if shared:
-                shown = sorted(shared)[:5] + (["..."] if len(shared) > 5 else [])
-                hint = ""
-                if lane and not both:
-                    missing = [who for who, flag in (("this run", share_identity), (str(d), theirs_flag))
-                               if not flag]
-                    hint = (f" (identity lane {sorted(lane)}: sharing it needs --share-identity on both "
-                            f"runs; missing on {' and '.join(missing)})")
-                problems.append(f"shared train {key} {shown}{hint}")
-        if problems:
-            raise UsageError(f"--disjoint-from {d}: " + "; ".join(problems))
-        checked.append({"dir": str(d), "stage": other.get("stage"),
-                        "holdout_fingerprint": other["holdout_fingerprint"],
-                        "identity_lane_shared": identity_shared, "_sets": sets})
-    return checked
 
 
 SPLIT_STREAMS = {"seeds": 0, "projects": 1, "groups": 2}
@@ -1239,25 +943,9 @@ def _level_shares(level_quota: dict[str, dict[str, int]], level_placed: dict[str
 
 # --------------------------------------------------------------------------- per-task work
 
-# Mappings validated in this process (and, after the pre-pass, by its workers): later loads of
-# byte-identical mapping text reuse them instead of validating again. Fork workers inherit it.
-_MAPPINGS = ValidatedMappings()
-
-
-def load_image(scrambled: Path, enc: dict[str, Any], stem: str, *, code_rows_only: bool = False,
-               bit_labels: bool = True) -> LoadedImage:
-    """One (encoding, image); ``code_rows_only`` (the pre-pass) loads what window sampling needs,
-    ``bit_labels`` False (verify) everything but the per-bit label arrays."""
-    base = scrambled / enc["dir"]
-    if enc["identity"] and not (base / "blind").is_dir():  # --corpus: the corpus image itself
-        return load_identity_image(scrambled / f"{stem}.bin", scrambled / f"{stem}.ranges.json",
-                                   code_rows_only=code_rows_only, bit_labels=bit_labels)
-    if enc["identity"]:
-        return load_identity_image(base / "blind" / f"{stem}.bin",
-                                   base / "truth" / "ranges" / f"{stem}.ranges.json",
-                                   code_rows_only=code_rows_only, bit_labels=bit_labels)
-    return load_scrambled_image(base / "blind" / f"{stem}.bin", mapping_path(base, stem),
-                                mappings=_MAPPINGS, code_rows_only=code_rows_only, bit_labels=bit_labels)
+def load_image(root: Path, stem: str, *, bit_labels: bool = True) -> LoadedImage:
+    """The identity-lane image: the corpus image itself (``bit_labels`` False: verify)."""
+    return load_identity_image(root / f"{stem}.bin", root / f"{stem}.ranges.json", bit_labels=bit_labels)
 
 
 def _task_key(enc_dir: str, stem: str) -> int:
@@ -1266,13 +954,6 @@ def _task_key(enc_dir: str, stem: str) -> int:
 
 def _origin_ranges(img: dict[str, Any], params: dict[str, Any]) -> list[tuple[Any, Any]]:
     return [(r["start"], r["end"]) for r in img["regions"] if r.get("origin") in params["exclude_origin"]]
-
-
-def _sampler(task: dict[str, Any], params: dict[str, Any],
-             code_rows_only: bool = False) -> tuple[LoadedImage, WindowSampler]:
-    enc, img = task["encoding"], task["image"]
-    loaded = load_image(Path(params["scrambled"]), enc, img["stem"], code_rows_only=code_rows_only)
-    return loaded, _window_sampler(loaded.labels, loaded.offsets, img, params)
 
 
 def _window_sampler(labels: Any, offsets: OffsetMap, img: dict[str, Any], params: dict[str, Any]) -> WindowSampler:
@@ -1290,113 +971,33 @@ def _disjoint_rng(params: dict[str, Any], key: int) -> np.random.Generator:
     return np.random.default_rng([params["rng_seed"], key, 2])
 
 
-CAPACITY_CACHE_VERSION = 1  # bump when the sampler or anything else that changes a capacity changes
-
-
-def capacity_cache_key(task: dict[str, Any], params: dict[str, Any]) -> str:
-    """Cache key of a task's measured capacity.
-
-    Covers the encoding directory (real path), the stem, size and mtime of the image and of its
-    mapping (or ranges sidecar), and every parameter and interval list the capacity depends on.
-    """
-    enc, img = task["encoding"], task["image"]
-    base = Path(params["scrambled"]) / enc["dir"]
-    stem = img["stem"]
-    truth = (base / "truth" / "ranges" / f"{stem}.ranges.json" if enc["identity"] else mapping_path(base, stem))
-    stats = []
-    for path in (base / "blind" / f"{stem}.bin", truth):
-        try:
-            st = path.stat()
-            stats.append([str(path.name), st.st_size, st.st_mtime_ns])
-        except OSError:
-            stats.append([str(path.name), None, None])
-    material = [CAPACITY_CACHE_VERSION, os.path.realpath(base), enc["dir"], enc["identity"], stem, stats,
-                params["window_bytes"], params["align"], params["min_code_rows"], params["max_chunks"],
-                params["rng_seed"], sorted(params["exclude_origin"]), img["excluded_ranges"],
-                _origin_ranges(img, params), img.get("plan_excluded", {})]
-    blob = json.dumps(material, sort_keys=True, separators=(",", ":"), default=list)
-    return hashlib.sha256(blob.encode()).hexdigest()[:40]
-
-
-def load_capacity_cache(path: Path) -> dict[str, tuple[int, int]]:
-    """``key eligible_bytes capacity`` lines -> {key: (eligible_bytes, capacity)}; bad lines are ignored."""
-    cache: dict[str, tuple[int, int]] = {}
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return cache
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-            cache[parts[0]] = (int(parts[1]), int(parts[2]))
-    return cache
-
-
-def append_capacity_cache(path: Path, entries: list[tuple[str, int, int]]) -> None:
-    if not entries:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write("".join(f"{k} {e} {c}\n" for k, e, c in entries))
-
-
-_CAPACITY_CACHE: dict[str, tuple[int, int]] | None = None  # set before the pre-pass pool forks
-CACHE_FLUSH = 5000
-PROGRESS_EVERY = 20000
-
-
-def probe_task(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
-    """Budget pre-pass: eligible code bytes and the windows sample_disjoint realises when unbounded.
-
-    Loads rows only (no per-bit labels): capacity depends on the code rows alone. With a
-    capacity cache, a task whose key is cached is not loaded at all.
-    """
-    task, params = job
-    cache_key = None
-    if _CAPACITY_CACHE is not None:
-        cache_key = capacity_cache_key(task, params)
-        hit = _CAPACITY_CACHE.get(cache_key)
-        if hit is not None:
-            return {"eligible_bytes": hit[0], "capacity": hit[1], "cache_key": None, "mappings": []}
-    _, sampler = _sampler(task, params, code_rows_only=True)
-    key = _task_key(task["encoding"]["dir"], task["image"]["stem"])
-    windows, _ = sampler.sample_disjoint(_disjoint_rng(params, key), None, params["max_chunks"])
-    return {"eligible_bytes": sampler.eligible_bytes, "capacity": len(windows), "cache_key": cache_key,
-            "mappings": _MAPPINGS.drain()}
-
-
-CAPACITY_KEY_DIR = "capacity"  # --corpus: the one capacity measurement per image uses this task key
+CAPACITY_KEY_DIR = "capacity"  # task key of the one capacity measurement per image
 
 
 def probe_image(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
-    """--corpus pre-pass: capacity of one image, measured once on its plain code rows (the rows of
+    """Pre-pass: capacity of one image, measured once on its plain code rows (the rows of
     every ordinary encoding) and used for every lane and pass of the image."""
     img, params = job
-    root = Path(params["scrambled"])
+    root = Path(params["root"])
     data = (root / f"{img['stem']}.bin").read_bytes()
     plain = plain_code_rows(data, load_code_map(root / f"{img['stem']}.ranges.json"))
     sampler = _window_sampler(plain, OffsetMap(None, False), img, params)
     windows, _ = sampler.sample_disjoint(_disjoint_rng(params, _task_key(CAPACITY_KEY_DIR, img["stem"])), None,
                                          params["max_chunks"])
-    return {"eligible_bytes": sampler.eligible_bytes, "capacity": len(windows), "mappings": []}
+    return {"eligible_bytes": sampler.eligible_bytes, "capacity": len(windows)}
 
 
 def run_task(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
+    """An identity-lane task (scrambled tasks are fresh, see ``run_fresh_task``)."""
     task, params = job
     enc, img = task["encoding"], task["image"]
-    if task.get("count") == 0 and "eligible_bytes" in task:  # budgeted, nothing asked: skip the load
+    if task.get("count") == 0:  # nothing asked: skip the load
         return {"records": [], "stats": {}, "lengths": [0] * 5, "register_count": None,
                 "eligible_bytes": task["eligible_bytes"]}
-    loaded, sampler = _sampler(task, params)
+    loaded = load_image(Path(params["root"]), img["stem"])
+    sampler = _window_sampler(loaded.labels, loaded.offsets, img, params)
     key = _task_key(enc["dir"], img["stem"])
-    if params["stride"] is not None:
-        windows, stats = sampler.stride(params["stride"])
-    elif params["budgeted"]:
-        count = task["count"] if task["split"] is None else params["windows_per_image"]
-        windows, stats = sampler.sample_disjoint(_disjoint_rng(params, key), count, params["max_chunks"])
-    else:
-        rng = np.random.default_rng([params["rng_seed"], key, 0])
-        windows, stats = sampler.sample(rng, params["windows_per_image"], params["max_chunks"])
+    windows, stats = sampler.sample_disjoint(_disjoint_rng(params, key), task["count"], params["max_chunks"])
     if len(loaded.labels.data) < params["window_bytes"]:
         stats = {**stats, "image_too_small": 1}
     split_rng = np.random.default_rng([params["rng_seed"], key, 1])
@@ -1406,20 +1007,16 @@ def run_task(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
     lengths = np.zeros(5, dtype=np.int64)
     for chunks in windows:
         record = assemble_record(loaded.labels, chunks, max_chunks=params["max_chunks"], meta=meta)
-        draw = split_rng.random()
-        split = task["split"] or ("seen" if draw < params["seen_frac"] else "train")
+        split = "seen" if split_rng.random() < params["seen_frac"] else "train"
         lengths += np.bincount(record["length"], minlength=5)[:5]
         out.append((split, record))
-    mapping = loaded.encoding.mapping
-    return {"records": out, "stats": stats, "lengths": lengths.tolist(),
-            "register_count": len(mapping.registers) if mapping is not None and mapping.randomize else None,
-            "eligible_bytes": sampler.eligible_bytes, "mappings": _MAPPINGS.drain()}
+    return {"records": out, "stats": stats, "lengths": lengths.tolist(), "register_count": None,
+            "eligible_bytes": sampler.eligible_bytes}
 
 
 def run_job(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
-    """Build pass: one task (a fresh-encodings task when it has a ``fresh_slot``), plus the
-    worker's peak RSS (KiB) so far, for the log. A packed job (``(PACKED, [jobs])``, see
-    ``_pack_jobs``) runs its jobs in order and returns ``{"packed": [their results]}``."""
+    """Build pass: one task (fresh when it has a ``fresh_slot``) plus the worker's peak RSS (KiB).
+    A packed job (``(PACKED, [jobs])``) runs its jobs in order and returns ``{"packed": [results]}``."""
     if job[0] == PACKED:
         return {"packed": [run_job(j) for j in job[1]]}
     result = run_fresh_task(job) if "fresh_slot" in job[0] else run_task(job)
@@ -1431,22 +1028,17 @@ def run_job(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
 
 _SOURCES: dict[str, tuple[bytes, Any, Any]] = {}  # per process: stem -> (bytes, code map, analysis)
 SOURCE_CACHE = 2  # source images kept per process (a task's windows share one image)
-FRESH_PART = int(os.environ.get("AD_FRESH_PART", "256"))  # largest number of windows one build job writes (larger fresh tasks are split)
-FRESH_PACK = os.environ.get("AD_FRESH_PACK", "1") != "0"  # --corpus builds need it (an image's 37 tasks share one source load)  # pack consecutive small fresh jobs up to FRESH_PART windows (0: off)
-PACK_MAX_JOBS = 32  # at most this many tasks per packed job (each loads its source and encoding)
-CORPUS_PACK_MAX_JOBS = 128  # --corpus: an image's tasks (identity + passes x 9 lanes) are consecutive; pack them together
+FRESH_PART = int(os.environ.get("AD_FRESH_PART", "256"))  # most windows per build job (larger tasks are split)
+PACK_MAX_JOBS = 128  # an image's tasks (identity + passes x 9 lanes) are consecutive; pack them together
 PACKED = "packed"  # job[0] of a packed job: (PACKED, [job, ...])
 
 
-def _pack_jobs(jobs: list, corpus_mode: bool = False) -> list:
-    """Pack runs of consecutive small fresh jobs into packed jobs of at most FRESH_PART windows,
-    so every build job carries about the same number of windows. Order is kept: unpacking the
-    packed jobs (``_unpack_results``) gives back ``jobs`` exactly. Non-fresh jobs and jobs of
-    FRESH_PART windows or more are never packed."""
+def _pack_jobs(jobs: list) -> list:
+    """Pack runs of consecutive small jobs into packed jobs of at most FRESH_PART windows, so
+    workers are balanced by windows. Unpacking (``_unpack_results``) gives back ``jobs`` in order."""
     out: list = []
     run: list = []
     total = 0
-    max_jobs = CORPUS_PACK_MAX_JOBS if corpus_mode else PACK_MAX_JOBS
 
     def flush():
         nonlocal run, total
@@ -1457,15 +1049,14 @@ def _pack_jobs(jobs: list, corpus_mode: bool = False) -> list:
         run, total = [], 0
 
     for job in jobs:
-        empty = (corpus_mode and job[0] != PACKED and job[0].get("split") is None and job[0].get("count") == 0
-                 and "eligible_bytes" in job[0])  # --corpus: budgeted, nothing asked (run_task returns at once)
+        empty = job[0].get("count") == 0  # nothing asked (run_task returns at once)
         if not empty and ("fresh_slot" not in job[0] or (w := _fresh_windows(job)) >= FRESH_PART):
             flush()
             out.append(job)
             continue
         if empty:
             w = 0
-        if total + w > FRESH_PART or len(run) >= max_jobs:
+        if total + w > FRESH_PART or len(run) >= PACK_MAX_JOBS:
             flush()
         run.append(job)
         total += w
@@ -1482,35 +1073,24 @@ def _unpack_results(jobs: list, results):
             yield job, result
 
 
-def fresh_source(scrambled: Path, img: dict[str, Any], template_dir: str | None = None) -> tuple[bytes, Any, Any]:
-    """Source bytes, code map and analysis of one image (cached per process).
-
-    Read from the scrambled tree's identity lane (verbatim copies of the corpus image and its
-    sidecar); an image missing there (e.g. a nolibc twin) is read from the ``source`` path the
-    template directory's manifest names. The bytes must match the index's sha256.
-    """
+def fresh_source(root: Path, img: dict[str, Any]) -> tuple[bytes, Any, Any]:
+    """Source bytes, code map and analysis of one corpus image (cached per process)."""
     stem = img["stem"]
     hit = _SOURCES.get(stem)
     if hit is not None:
         return hit
-    base = scrambled / IDENTITY_DIR
-    bin_path, sidecar = base / "blind" / f"{stem}.bin", base / "truth" / "ranges" / f"{stem}.ranges.json"
-    if not base.is_dir():  # --corpus: a flat corpus directory
-        bin_path, sidecar = scrambled / f"{stem}.bin", scrambled / f"{stem}.ranges.json"
-    elif not bin_path.is_file() and template_dir is not None:
-        manifest = json.loads((scrambled / template_dir / "truth" / "manifest.json").read_text(encoding="utf-8"))
-        source = next((b.get("source") for b in manifest.get("binaries", []) if b.get("name") == stem), None)
-        if source:
-            bin_path = Path(source)
-            sidecar = bin_path.with_name(f"{stem}.ranges.json")
+    bin_path = root / f"{stem}.bin"
     try:
         data = bin_path.read_bytes()
-        code_map = load_code_map(sidecar)
+        code_map = load_code_map(root / f"{stem}.ranges.json")
     except (OSError, ValueError) as exc:
         raise ValueError(f"image {stem}: cannot read the source image for fresh encodings: {exc}") from exc
     if img.get("sha256") and hashlib.sha256(data).hexdigest() != img["sha256"]:
         raise ValueError(f"image {stem}: {bin_path} does not match the index sha256")
-    analysis = _scramble_corpus().analyze_source(stem, data, code_map, 0)  # level-independent
+    try:
+        analysis = analyze_image(data, code_map, level=0)  # level-independent
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"image {stem}: {exc}") from exc
     while len(_SOURCES) >= SOURCE_CACHE:
         _SOURCES.pop(next(iter(_SOURCES)))
     _SOURCES[stem] = (data, code_map, analysis)
@@ -1537,21 +1117,27 @@ def plain_code_rows(data: bytes, code_map: Any) -> CodeRows:
     return CodeRows(bytes(data), np.cumsum(mark[:-1]) > 0)
 
 
+def encoding_mapping(seed: int, level: int, randomize: bool, used_registers: Any) -> Any:
+    """A fresh encoding of one image (a randomized one selects registers from ``used_registers``)."""
+    return build_mapping(seed, level=level, randomize=randomize, used_registers=tuple(sorted(set(used_registers))))
+
+
+def transform(stem: str, data: bytes, code_map: Any, mapping: Any, analysis: Any = None) -> Any:
+    """``transform_image`` of one image under ``mapping``, naming the image when it fails."""
+    try:
+        return transform_image(data, mapping, code_map, analysis=analysis)
+    except ValueError as exc:
+        raise ValueError(f"image {stem} ({stem}): {exc}") from exc
+
+
 def fresh_scramble(seed: int, level: int, randomize: bool, stem: str, source: tuple[bytes, Any, Any], *,
                    bit_labels: bool = True, mapping: Any = None) -> tuple[Any, LoadedImage]:
-    """One image under one fresh encoding, through ``scramble_corpus``'s code, in memory.
-
-    Returns the ``ScrambledImage`` (the bytes and mapping ``scramble_corpus.py --seeds SEED
-    --levels LEVEL --randomize on|off --images STEM`` writes) and its labels, built from the
-    mapping object and transform result without the mapping JSON text
-    (``labels.label_transformed_image``).
-    """
-    sc = _scramble_corpus()
+    """One whole image under one fresh encoding, in memory: (mapping, labels)."""
     data, code_map, analysis = source
     if mapping is None:
-        mapping = sc.encoding_mapping(seed, level, randomize, analysis.used_registers)
-    scrambled = sc.transform_one(stem, data, code_map, mapping, analysis=analysis)
-    return scrambled, label_transformed_image(scrambled.data, mapping, scrambled.result.image, bit_labels=bit_labels)
+        mapping = encoding_mapping(seed, level, randomize, analysis.used_registers)
+    result = transform(stem, data, code_map, mapping, analysis=analysis)
+    return mapping, label_transformed_image(result.data, mapping, result.image, bit_labels=bit_labels)
 
 
 def instruction_spans(analysis: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -1570,18 +1156,14 @@ def instruction_spans(analysis: Any) -> tuple[np.ndarray, np.ndarray]:
 
 
 def window_only_scramble(mapping: Any, stem: str, source: tuple[bytes, Any, Any], chunks: Sequence[Any],
-                         spans: tuple[np.ndarray, np.ndarray]) -> tuple[Any, LoadedImage, list[Any]]:
+                         spans: tuple[np.ndarray, np.ndarray]) -> tuple[LoadedImage, list[Any]]:
     """An ordinary (offset-preserving) encoding applied to one window's bytes only.
 
-    Each chunk is widened to whole instructions, the pieces are concatenated into a small image
-    whose code ranges are the source code ranges clipped to the pieces, and that image is
-    transformed and labeled like a whole image. Returns the scrambled small image, its labels
-    and the chunks re-addressed inside it. An ordinary encoding rewrites each instruction in
-    place, so the window cut from this is the window cut from the whole image under ``mapping``
-    (``scripts/check_window_only.py`` compares the two record for record).
+    Each chunk is widened to whole instructions and the pieces are concatenated into a small
+    image (code ranges clipped to the pieces) that is transformed and labeled like a whole image.
+    Returns its labels and the chunks re-addressed inside it. Ordinary geometry rewrites each
+    instruction in place, so this equals cutting the window from the whole transformed image.
     """
-    from harness.scrambler.image import CodeMap
-    from harness.corpus.windows import Chunk
     data, code_map, _ = source
     starts, ends = spans
     pieces, ranges, moved = [], [], []
@@ -1602,9 +1184,8 @@ def window_only_scramble(mapping: Any, stem: str, source: tuple[bytes, Any, Any]
         moved.append(Chunk(base + chunk.offset - a, chunk.size))
         base += b - a
     small_map = CodeMap(code_ranges=tuple(ranges), base_address=code_map.base_address)
-    scrambled = _scramble_corpus().transform_one(stem, b"".join(pieces), small_map, mapping)
-    loaded = label_transformed_image(scrambled.data, mapping, scrambled.result.image)
-    return scrambled, loaded, moved
+    result = transform(stem, b"".join(pieces), small_map, mapping)
+    return label_transformed_image(result.data, mapping, result.image), moved
 
 
 def fresh_rng(params: dict[str, Any], key: int, seed: int) -> np.random.Generator:
@@ -1618,14 +1199,10 @@ def fresh_window(slot: int, enc: dict[str, Any], img: dict[str, Any], source: tu
                  ) -> dict[str, Any]:
     """The first usable seed of window slot ``slot`` and the image under it.
 
-    Seeds ``base + slot * retries + r`` (r = 0, 1, ...) are tried in order; a seed is
-    rejected when it is a held-out seed, a seed of a --disjoint-from dataset, a level-1 seed
-    whose parcels are little-endian, or (randomized) one whose layout the image cannot be
-    transformed into or that has no window position. Raises FreshEncodingError when every seed
-    of the slot is rejected.
+    Seeds ``base + slot * retries + r`` are tried in order (see FRESH_SEED_SCHEME for the
+    rejections); FreshEncodingError when every seed of the slot is rejected.
     """
     fp = params["fresh"]
-    sc = _scramble_corpus()
     level, randomize = enc["scrambler_level"], enc["randomize"]
     rejected = {reason: 0 for reason in FRESH_REJECT_REASONS}
     retries = fp["retries"]
@@ -1637,16 +1214,16 @@ def fresh_window(slot: int, enc: dict[str, Any], img: dict[str, Any], source: tu
         if seed in fp["disjoint_seeds"]:
             rejected["disjoint_from_seed"] += 1
             continue
-        mapping = sc.encoding_mapping(seed, level, randomize, source[2].used_registers)
+        mapping = encoding_mapping(seed, level, randomize, source[2].used_registers)
         if level == 1 and mapping.parcel_endian != "big":
             rejected["level1_little_endian"] += 1
             continue
         if window_only is not None and not randomize:
-            scrambled, loaded, moved = window_only_scramble(mapping, img["stem"], source, *window_only)
-            return {"seed": seed, "scrambled": scrambled, "loaded": loaded, "chunks": moved,
+            loaded, moved = window_only_scramble(mapping, img["stem"], source, *window_only)
+            return {"seed": seed, "mapping": mapping, "loaded": loaded, "chunks": moved,
                     "rejected": rejected, "source_chunks": window_only[0]}
         try:
-            scrambled, loaded = fresh_scramble(seed, level, randomize, img["stem"], source, mapping=mapping)
+            _, loaded = fresh_scramble(seed, level, randomize, img["stem"], source, mapping=mapping)
         except ValueError:
             if not randomize:
                 raise
@@ -1656,31 +1233,29 @@ def fresh_window(slot: int, enc: dict[str, Any], img: dict[str, Any], source: tu
             if (len(loaded.labels.data) != len(plain_rows.data)
                     or not np.array_equal(loaded.labels.code_rows, plain_rows.code_rows)):
                 raise ValueError(f"image {img['stem']} seed {seed}: ordinary encoding moved code rows")
-            return {"seed": seed, "scrambled": scrambled, "loaded": loaded, "chunks": None, "rejected": rejected}
+            return {"seed": seed, "mapping": mapping, "loaded": loaded, "chunks": None, "rejected": rejected}
         sampler = _window_sampler(loaded.labels, loaded.offsets, img, params)
         windows, _ = sampler.sample_disjoint(fresh_rng(params, key, seed), 1, params["max_chunks"])
         if not windows:
             rejected["randomized_capacity_0"] += 1
             continue
-        return {"seed": seed, "scrambled": scrambled, "loaded": loaded, "chunks": windows[0], "rejected": rejected}
+        return {"seed": seed, "mapping": mapping, "loaded": loaded, "chunks": windows[0], "rejected": rejected}
     raise FreshEncodingError(f"{enc['dir']}/{img['stem']} window slot {slot}: all {retries} seeds rejected "
                              f"({', '.join(f'{k} {v}' for k, v in rejected.items() if v)})")
 
 
 def run_fresh_task(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
-    """A scrambled train-side task of --fresh-encodings: ``count`` windows, each in its own encoding.
+    """A scrambled task: ``count`` windows, each in its own fresh encoding.
 
-    Ordinary template: the window positions and train/seen draws are those the template task
-    gets without the flag (ordinary geometry keeps offsets, so the positions hold in every
-    ordinary encoding); window k is then cut from the image under the fresh encoding of slot
-    ``fresh_slot + k``. Randomized template: window k is sampled (one window, ``fresh_rng``) in
-    the layout of slot k's fresh encoding; the train/seen draws are the template task's.
+    Ordinary lane: window positions are sampled on the plain code rows (ordinary geometry keeps
+    offsets); window k is cut from the image under slot ``fresh_slot + k``'s encoding.
+    Randomized lane: window k is sampled (``fresh_rng``) in the layout of slot k's encoding.
     """
     task, params = job[0], job[1]
     part = job[2] if len(job) > 2 else (0, task["count"])  # windows [k0, k1) of the task
     enc, img = task["encoding"], task["image"]
     fp = params["fresh"]
-    source = fresh_source(Path(params["scrambled"]), img, enc["dir"])
+    source = fresh_source(Path(params["root"]), img)
     key = _task_key(enc["dir"], img["stem"])
     split_rng = np.random.default_rng([params["rng_seed"], key, 1])
     plain_rows = None
@@ -1710,7 +1285,7 @@ def run_fresh_task(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]
                            window_only=(chunks, spans) if spans is not None else None)
         for reason, n in got["rejected"].items():
             rejected[reason] += n
-        mapping = got["scrambled"].mapping
+        mapping = got["mapping"]
         encoding_id = fp["id_base"] + slot
         meta = {"level": enc["level"], "seed": got["seed"], "scrambler_level": enc["scrambler_level"],
                 "randomize": enc["randomize"], "image_id": img["image_id"], "encoding_id": encoding_id}
@@ -1723,7 +1298,7 @@ def run_fresh_task(job: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]
         split = "seen" if draw < params["seen_frac"] else "train"
         lengths += np.bincount(record["length"], minlength=5)[:5]
         out.append((split, record))
-        lid = got["scrambled"].language_id
+        lid = language_id(mapping)
         rows.append((encoding_id, got["seed"], lid, SPLITS.index(split)))
         if mapping.randomize:
             registers.append(len(mapping.registers))
@@ -1748,24 +1323,21 @@ FRESH_SEED_SCHEME = (
     "twice (not even at two levels). A slot whose seeds are all rejected fails the build.")
 
 
-def fresh_plan(planned: dict[str, Any], index: dict[str, Any], disjoint_sets: list[dict[str, set]],
+def fresh_plan(planned: dict[str, Any], disjoint_sets: list[dict[str, set]],
                params: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     """Fresh-encoding parameters (``params["fresh"]``, read by the workers) and the parent's state."""
-    _scramble_corpus()  # loaded before the pool forks
     seed_info = planned["splits"]["seeds"]
     heldout = set(seed_info["heldout"]) | {int(s) for s in seed_info.get("listed", [])}
     disjoint_seeds = set().union(*(s["all_seeds"] for s in disjoint_sets)) - {IDENTITY_SEED}
     forbidden = set().union(*(s["all_language_ids"] for s in disjoint_sets))
-    index_lids = {e["language_id"] for e in index["encodings"] if e.get("language_id")}
     identity_ids = [e["encoding_id"] for e in planned["encodings"] if e["identity"]]
     params["fresh"] = {"seed_base": args.fresh_seed_base, "retries": args.fresh_seed_retries,
                        "id_base": max(identity_ids) + 1 if identity_ids else 0,
                        "heldout_seeds": frozenset(heldout), "disjoint_seeds": frozenset(disjoint_seeds),
-                       # Opt-in (AD_FRESH_WINDOW_ONLY=1): ordinary encodings are applied to the
-                       # window's bytes only, not the whole image (see window_only_scramble).
+                       # AD_FRESH_WINDOW_ONLY=1: ordinary encodings scramble the window's bytes only
                        "window_only": os.environ.get("AD_FRESH_WINDOW_ONLY") == "1"}
-    return {"params": params["fresh"], "forbidden_language_ids": forbidden | index_lids,
-            "forbidden_counts": {"disjoint_from_language_ids": len(forbidden), "index_language_ids": len(index_lids),
+    return {"params": params["fresh"], "forbidden_language_ids": forbidden,
+            "forbidden_counts": {"disjoint_from_language_ids": len(forbidden), "index_language_ids": 0,
                                  "heldout_seeds": len(heldout), "disjoint_from_seeds": len(disjoint_seeds)},
             "language_ids": {}, "seeds": set(), "rows": [], "identity_windows": {},
             "rejected": {reason: 0 for reason in FRESH_REJECT_REASONS}, "slots": 0}
@@ -1801,8 +1373,7 @@ def record_fresh_result(state: dict[str, Any], task: dict[str, Any], result: dic
         if seed in state["seeds"] or seed in fp["heldout_seeds"] or seed in fp["disjoint_seeds"]:
             raise FreshEncodingError(f"{where}: seed used twice, held out or used by a --disjoint-from dataset")
         if lid in state["forbidden_language_ids"]:
-            raise FreshEncodingError(f"{where}: language_id {lid} is an encoding of a --disjoint-from dataset "
-                                     "or of the scrambled input")
+            raise FreshEncodingError(f"{where}: language_id {lid} is an encoding of a --disjoint-from dataset")
         if lid in state["language_ids"]:
             raise FreshEncodingError(f"{where}: language_id {lid} equals that of encoding_id "
                                      f"{state['language_ids'][lid]}")
@@ -1976,26 +1547,23 @@ def label_enums() -> dict[str, Any]:
     }
 
 
-def dataset_document(args, index, planned, counts, stats, coverage, shards, budget, composition,
-                     disjoint_checked) -> dict[str, Any]:
+def dataset_document(args, index, planned, counts, stats, coverage, shards, budget, composition) -> dict[str, Any]:
     params = {
         "window_bytes": args.window_bytes, "align": args.align,
-        "windows_per_image": args.windows_per_image, "stride": args.stride,
+        "windows_per_image": 64, "stride": None,
         "max_chunks": args.max_chunks, "min_code_rows": args.min_code_rows,
         "exclude_origin": sorted(set(args.exclude_origin)), "heldout_seeds": args.heldout_seeds,
         "heldout_projects": args.heldout_projects, "heldout_programs": args.heldout_programs, "seen_frac": args.seen_frac,
         "heldout_programs_tiers": args.heldout_programs_tier_list,  # None = every tier
-        "exclude_groups": str(args.exclude_groups) if getattr(args, "exclude_groups", None) else None,
+        "exclude_groups": str(args.exclude_groups) if args.exclude_groups else None,
         "split_seed": args.split_seed, "shard_size": args.shard_size, "rng_seed": args.rng_seed,
-        "sampling": sampling_mode(args), "target_windows": args.target_windows,
+        "sampling": "budgeted", "target_windows": args.target_windows,
         "tier_weights": args.tier_weight_map, "project_cap": args.project_cap,
         "level_weights": args.level_weight_map, "profile_weights": args.profile_weight_map,
-        "train_seeds": args.train_seeds, "emit": args.emit,
-        "disjoint_from": [str(d) for d in args.disjoint_from],
-        "disjoint_encodings_from": [str(d) for d in getattr(args, "disjoint_encodings_from", [])],
-        "heldout_superset_of": [str(d) for d in getattr(args, "heldout_superset_of", [])],
-        "corpus": str(args.corpus) if getattr(args, "corpus", None) else None,
-        "passes": args.passes if getattr(args, "corpus", None) else None, "share_identity": args.share_identity,
+        "train_seeds": None, "emit": "train,seen", "disjoint_from": [],
+        "disjoint_encodings_from": [str(d) for d in args.disjoint_encodings_from],
+        "heldout_superset_of": [str(d) for d in args.heldout_superset_of],
+        "corpus": str(args.corpus), "passes": args.passes, "share_identity": args.share_identity,
     }
     encodings = [{k: v for k, v in e.items() if k != "images"} | {"image_count": len(e["images"])}
                  for e in planned["encodings"]]
@@ -2005,8 +1573,7 @@ def dataset_document(args, index, planned, counts, stats, coverage, shards, budg
         "format": DATASET_FORMAT,
         "stage": args.stage,
         "parameters": params,
-        "source": {"index_format": index.get("format"), "scrambler_rev": index.get("scrambler_rev"),
-                   "corpus_sha256": index.get("corpus_sha256")},
+        "source": {"index_format": index["format"], "scrambler_rev": None, "corpus_sha256": index["corpus_sha256"]},
         "record_format": record_format(args.window_bytes, args.max_chunks),
         "labels": label_enums(),
         "images": images,
@@ -2015,12 +1582,11 @@ def dataset_document(args, index, planned, counts, stats, coverage, shards, budg
         "holdout_sets": planned["holdout_sets"],
         "holdout_fingerprint": planned["holdout_fingerprint"],
         "train_side": planned["train_side"],
-        "disjoint_from": disjoint_checked,
+        "disjoint_from": [],
         "identity_lane_sharing": {
             "share_identity": args.share_identity,
             "in_train_side": IDENTITY_SEED in planned["train_side"]["seeds"],
-            "shared_with": [{"dir": c["dir"], "stage": c["stage"]} for c in disjoint_checked
-                            if c["identity_lane_shared"]],
+            "shared_with": [],
             "notes": ("With --share-identity the identity lane (seed -1, L0, the one real encoding) may "
                       "be in the train side of this dataset and of --disjoint-from datasets also built "
                       "with the flag, so both may hold the same real RV32IMC windows; shared_with lists "
@@ -2033,7 +1599,7 @@ def dataset_document(args, index, planned, counts, stats, coverage, shards, budg
                      "loaders should shuffle across shards."),
         "shards": shards,
         "skipped": stats,
-        "skipped_encodings": planned["skipped_encodings"],
+        "skipped_encodings": [],
         "dedup": planned["dedup"],
         "skipped_notes": (
             "Window-sampling counters count rejected draws; duplicate_language_id counts (encoding, "
@@ -2056,15 +1622,10 @@ def dataset_document(args, index, planned, counts, stats, coverage, shards, budg
             "windows overlap). Tier 'untiered' = images without corpus.tier."),
         "ladder_coverage": {"rungs": LADDER_RUNGS, "limits": LADDER_LIMITS, "observed": coverage},
     }
-    if budget is not None:
-        document.update({"weights": budget["weights"], "quotas": budget["quotas"],
-                         "shortfall": budget["shortfall"], "warnings": budget["warnings"],
-                         "level_shares": budget["level_shares"], "budget_notes": budget["notes"]})
+    document.update({"weights": budget["weights"], "quotas": budget["quotas"],
+                     "shortfall": budget["shortfall"], "warnings": budget["warnings"],
+                     "level_shares": budget["level_shares"], "budget_notes": budget["notes"]})
     return document
-
-
-def sampling_mode(args: argparse.Namespace) -> str:
-    return "budgeted" if args.target_windows is not None else "stride" if args.stride is not None else "flat"
 
 
 # --------------------------------------------------------------------------- main build
@@ -2074,28 +1635,14 @@ _POOL_JOBS: tuple[Any, list] | None = None  # (func, jobs) of the pool being for
 
 def _call_index(i: int):
     func, jobs = _POOL_JOBS
-    log_dir = os.environ.get("AD_JOB_LOG")
-    if not log_dir:
-        return func(jobs[i])
-    job = jobs[i]
-    task = job[1][0][0] if job[0] == "packed" else job[0]
-    desc = (f"{task['encoding']['dir']} {task['image']['stem']} count={task.get('count')} part={job[2] if len(job) > 2 else ''}"
-            if isinstance(task, dict) and "encoding" in task else str(type(task)))
-    path = os.path.join(log_dir, f"worker-{os.getpid()}.log")
-    t0 = time.monotonic()
-    with open(path, "a") as fh:
-        fh.write(f"start {i} {desc}\n")
-    out = func(job)
-    with open(path, "a") as fh:
-        fh.write(f"done {i} {time.monotonic() - t0:.2f}s\n")
-    return out
+    return func(jobs[i])
 
 
 IMAP_WINDOWS_IN_FLIGHT = 8_000  # bound on windows submitted but not yet consumed (about 240 MB of records)
 
 
 def _job_windows(job: tuple) -> int:
-    """Windows a build job will return, for bounding the work in flight (an estimate for non-budgeted tasks)."""
+    """Windows a build job will return, for bounding the work in flight."""
     if job[0] == PACKED:
         return max(1, sum(_fresh_windows(j) for j in job[1]))
     if len(job) > 2:
@@ -2189,60 +1736,26 @@ def _tier(img: dict[str, Any]) -> str:
 def budget_plan(planned: dict[str, Any], params: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     """Probe the train-side tasks, allocate --target-windows and set each task's ``count``."""
     profile_w = args.profile_weight_map or {}
-    side = [t for t in planned["tasks"] if t["split"] is None]
+    side = planned["tasks"]
     probe = [t for t in side if profile_w.get(t["image"]["profile"], 1.0) > 0]
-    global _CAPACITY_CACHE
-    cache_path = args.capacity_cache
-    _CAPACITY_CACHE = load_capacity_cache(cache_path) if cache_path is not None else None
-    cached_before = len(_CAPACITY_CACHE or {})
     started = time.monotonic()
-    if params.get("corpus_mode"):  # capacity once per image, shared by every lane and pass
-        by_stem = {}
-        for t in probe:
-            by_stem.setdefault(t["image"]["stem"], t["image"])
-        stems = sorted(by_stem)
-        img_results, pool = _imap(probe_image, [(by_stem[st], params) for st in stems], args.jobs, chunksize=8)
-        try:
-            per_image = dict(zip(stems, img_results))
-        finally:
-            if pool is not None:
-                pool.close()
-                pool.join()
-        log(f"capacity: {len(stems)} images measured once in {time.monotonic() - started:.1f}s "
-            f"({sum(r['capacity'] for r in per_image.values())} windows per pass and lane)")
-        results, pool = iter([{**per_image[t["image"]["stem"]], "cache_key": None, "mappings": []} for t in probe]), None
-    else:
-        results, pool = _imap(probe_task, [(t, params) for t in probe], args.jobs, chunksize=16)
-    new_entries: list[tuple[str, int, int]] = []
-    pending: list[tuple[str, int, int]] = []  # appended every CACHE_FLUSH results, so a crash keeps them
+    by_stem = {}  # capacity once per image, shared by every lane and pass
+    for t in probe:
+        by_stem.setdefault(t["image"]["stem"], t["image"])
+    stems = sorted(by_stem)
+    results, pool = _imap(probe_image, [(by_stem[st], params) for st in stems], args.jobs, chunksize=8)
     try:
-        measured = {}
-        for n, (t, r) in enumerate(zip(probe, results), 1):
-            measured[id(t)] = r
-            _MAPPINGS.merge(r.pop("mappings"))
-            if r.get("cache_key") is not None:
-                new_entries.append((r["cache_key"], r["eligible_bytes"], r["capacity"]))
-                pending.append(new_entries[-1])
-                if len(pending) >= CACHE_FLUSH:
-                    append_capacity_cache(cache_path, pending)
-                    pending = []
-            if n % PROGRESS_EVERY == 0:
-                elapsed = time.monotonic() - started
-                log(f"pre-pass: {n}/{len(probe)} tasks, {n / elapsed:.1f} tasks/s")
-        if cache_path is not None:
-            append_capacity_cache(cache_path, pending)
+        per_image = dict(zip(stems, results))
     finally:
         if pool is not None:
             pool.close()
             pool.join()
-        _CAPACITY_CACHE = None
-    if cache_path is not None:
-        log(f"capacity cache {cache_path}: {len(probe) - len(new_entries)} of {len(probe)} tasks cached "
-            f"({cached_before} entries before, {len(new_entries)} added)")
+    log(f"capacity: {len(stems)} images measured once in {time.monotonic() - started:.1f}s "
+        f"({sum(r['capacity'] for r in per_image.values())} windows per pass and lane)")
     log(f"pre-pass: {len(probe)} tasks in {time.monotonic() - started:.1f}s")
     units = []
     for t in probe:
-        r = measured[id(t)]
+        r = per_image[t["image"]["stem"]]
         t["eligible_bytes"], t["capacity"] = r["eligible_bytes"], r["capacity"]
         units.append({"key": (t["encoding"]["dir"], t["image"]["stem"]), "tier": _tier(t["image"]),
                       "project": t["image"]["project"], "level": f"L{t['encoding']['level']}",
@@ -2271,17 +1784,12 @@ def budget_plan(planned: dict[str, Any], params: dict[str, Any], args: argparse.
 
 def build(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
-    if args.corpus is not None:
-        index = corpus_index(args.corpus, args.passes, args.skip_nolibc_twins, args.jobs)
-        log(f"corpus: {len(index['images'])} images, {args.passes} passes x {len(CORPUS_LANES)} lanes "
-            f"+ identity ({index['nolibc_twins_skipped']} nolibc twins out of plain lanes), "
-            f"{time.monotonic() - started:.1f}s")
-    else:
-        index = load_index(args.scrambled)
+    index = corpus_index(args.corpus, args.passes, args.skip_nolibc_twins, args.jobs)
+    log(f"corpus: {len(index['images'])} images, {args.passes} passes x {len(CORPUS_LANES)} lanes "
+        f"+ identity ({index['nolibc_twins_skipped']} nolibc twins out of plain lanes), "
+        f"{time.monotonic() - started:.1f}s")
     planned = plan(index, args)
-    fresh = bool(getattr(args, "fresh_encodings", False))
-    disjoint_checked = check_disjoint_from(planned, args.disjoint_from, args.share_identity, fresh=fresh)
-    disjoint_sets = [c.pop("_sets") for c in disjoint_checked]
+    disjoint_sets = []
     for d in args.disjoint_encodings_from:
         path = Path(d) / "dataset.json"
         if not path.is_file():
@@ -2300,65 +1808,57 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             f"({len(theirs.get('projects', []))}) held out by {d}")
     if args.out.exists() and any(args.out.iterdir()):
         raise UsageError(f"--out {args.out} exists and is not empty")
-    params = {"scrambled": str(args.root), "corpus_mode": args.corpus is not None, "window_bytes": args.window_bytes, "align": args.align,
-              "stride": args.stride, "windows_per_image": args.windows_per_image,
+    params = {"root": str(args.corpus), "window_bytes": args.window_bytes, "align": args.align,
               "max_chunks": args.max_chunks, "min_code_rows": args.min_code_rows,
               "exclude_origin": frozenset(args.exclude_origin), "seen_frac": args.seen_frac,
-              "rng_seed": args.rng_seed, "budgeted": args.target_windows is not None}
-    budget = budget_plan(planned, params, args) if params["budgeted"] else None
-    if getattr(args, "plan_only", False):
-        if budget is not None:
-            by_level: dict[str, int] = {}
-            for t in planned["tasks"]:
-                if t["split"] is None and t.get("count"):
-                    lv = f"L{t['encoding']['level']}"
-                    by_level[lv] = by_level.get(lv, 0) + t["count"]
-            log(f"plan-only: target {args.target_windows} placed {budget['quotas']['placed']} "
-                f"capacity {budget['capacity']['windows']} shortfall {budget['shortfall']['total']} "
-                f"by level {dict(sorted(by_level.items()))} warnings {budget['warnings'][:3]}")
-            # Per tier: windows placed, programs and projects with windows, unique eligible code
-            # bytes (per image the largest eligible_bytes over its probed tasks, i.e. one lane)
-            # and draws per code byte = placed x window_bytes / unique eligible bytes.
-            img_bytes: dict[int, int] = {}
-            tier_rows: dict[str, dict[str, Any]] = {}
-            for t in planned["tasks"]:
-                if t["split"] is not None or "eligible_bytes" not in t:
-                    continue
-                img = t["image"]
-                img_bytes[img["image_id"]] = max(img_bytes.get(img["image_id"], 0), int(t["eligible_bytes"]))
-                row = tier_rows.setdefault(_tier(img), {"placed": 0, "images": set(), "groups": set(),
-                                                        "projects": set(), "by_level": {}})
-                row["images"].add(img["image_id"])
-                if t.get("count"):
-                    row["placed"] += t["count"]
-                    row["groups"].add(img["group"])
-                    row["projects"].add(img["project"])
-                    lv = f"L{t['encoding']['level']}"
-                    row["by_level"][lv] = row["by_level"].get(lv, 0) + t["count"]
-            placed_all = max(1, budget["quotas"]["placed"])
-            for tier, row in sorted(tier_rows.items()):
-                ub = sum(img_bytes[i] for i in row["images"])
-                lv = {k: round(100 * v / max(1, row["placed"]), 2) for k, v in sorted(row["by_level"].items())}
-                log(f"plan-only tier {tier}: placed {row['placed']} ({100 * row['placed'] / placed_all:.2f}%), "
-                    f"groups {len(row['groups'])}, projects {len(row['projects'])}, unique eligible bytes {ub}, "
-                    f"draws per code byte {row['placed'] * args.window_bytes / max(1, ub):.2f}, levels % {lv}")
+              "rng_seed": args.rng_seed}
+    budget = budget_plan(planned, params, args)
+    if args.plan_only:
+        by_level: dict[str, int] = {}
+        for t in planned["tasks"]:
+            if t.get("count"):
+                lv = f"L{t['encoding']['level']}"
+                by_level[lv] = by_level.get(lv, 0) + t["count"]
+        log(f"plan-only: target {args.target_windows} placed {budget['quotas']['placed']} "
+            f"capacity {budget['capacity']['windows']} shortfall {budget['shortfall']['total']} "
+            f"by level {dict(sorted(by_level.items()))} warnings {budget['warnings'][:3]}")
+        # Per tier: windows placed, programs and projects with windows, unique eligible code
+        # bytes (per image the largest eligible_bytes over its probed tasks, i.e. one lane)
+        # and draws per code byte = placed x window_bytes / unique eligible bytes.
+        img_bytes: dict[int, int] = {}
+        tier_rows: dict[str, dict[str, Any]] = {}
+        for t in planned["tasks"]:
+            if "eligible_bytes" not in t:
+                continue
+            img = t["image"]
+            img_bytes[img["image_id"]] = max(img_bytes.get(img["image_id"], 0), int(t["eligible_bytes"]))
+            row = tier_rows.setdefault(_tier(img), {"placed": 0, "images": set(), "groups": set(),
+                                                    "projects": set(), "by_level": {}})
+            row["images"].add(img["image_id"])
+            if t.get("count"):
+                row["placed"] += t["count"]
+                row["groups"].add(img["group"])
+                row["projects"].add(img["project"])
+                lv = f"L{t['encoding']['level']}"
+                row["by_level"][lv] = row["by_level"].get(lv, 0) + t["count"]
+        placed_all = max(1, budget["quotas"]["placed"])
+        for tier, row in sorted(tier_rows.items()):
+            ub = sum(img_bytes[i] for i in row["images"])
+            lv = {k: round(100 * v / max(1, row["placed"]), 2) for k, v in sorted(row["by_level"].items())}
+            log(f"plan-only tier {tier}: placed {row['placed']} ({100 * row['placed'] / placed_all:.2f}%), "
+                f"groups {len(row['groups'])}, projects {len(row['projects'])}, unique eligible bytes {ub}, "
+                f"draws per code byte {row['placed'] * args.window_bytes / max(1, ub):.2f}, levels % {lv}")
         log(f"plan-only: planned in {time.monotonic() - started:.1f}s")
         return {}
-    fresh_state = fresh_plan(planned, index, disjoint_sets, params, args) if fresh else None
+    fresh_state = fresh_plan(planned, disjoint_sets, params, args)
     args.out.mkdir(parents=True, exist_ok=True)
     writers = {s: ShardWriter(args.out / s, args.shard_size, args.window_bytes, args.max_chunks) for s in SPLITS}
     counts = {s: {"windows": 0, "by_level": {f"L{i}": 0 for i in range(5)}} for s in SPLITS}
     stats: dict[str, int] = {k: v for k, v in planned["skipped_selection"].items() if v}
-    duplicates = sum(e["skipped_images"] for e in planned["skipped_encodings"])
     if planned["skipped_quarantine"]:
         stats["quarantined_group"] = planned["skipped_quarantine"]
         log(f"quarantined {len(planned['splits']['quarantined'])} groups "
             f"({planned['skipped_quarantine']} (encoding, image) pairs)")
-    if duplicates:
-        stats["duplicate_language_id"] = duplicates  # (encoding, image) pairs, see skipped_encodings
-        for e in planned["skipped_encodings"]:
-            log(f"skip {e['dir']}: language_id duplicates {e['duplicate_of']} "
-                f"({e['skipped_images']} images skipped, {e['kept_images']} kept)")
     coverage = {"windows_by_level": {f"L{i}": 0 for i in range(5)}, "windows_by_lane": {},
                 "start_rows_by_length_parcels": {str(n): 0 for n in range(1, 5)},
                 "randomized_register_counts": {}}
@@ -2366,30 +1866,21 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     by_compiler: dict[str, dict[str, int]] = {}
     by_profile: dict[str, dict[str, int]] = {}
     profile_w = args.profile_weight_map or {}
-    jobs = [(task, params) for task in planned["tasks"]
-            if not (params["budgeted"] and task["split"] is None and profile_w.get(task["image"]["profile"], 1.0) <= 0)]
-    if fresh_state is not None:
-        assign_fresh_slots(jobs, fresh_state)
-        # Split large fresh tasks into parts of at most FRESH_PART windows, so one large image
-        # does not hold a worker for minutes. Parts are consumed in order, so the output is the
-        # same as with whole tasks.
-        split_jobs = []
-        for task, p in jobs:
-            count = task.get("count", 0) if "fresh_slot" in task else 0
-            if count > FRESH_PART:
-                split_jobs.extend((task, p, (k0, min(count, k0 + FRESH_PART))) for k0 in range(0, count, FRESH_PART))
-            else:
-                split_jobs.append((task, p))
-        jobs = split_jobs
-    n_tasks = len(jobs)
-    if fresh_state is not None and FRESH_PACK:
-        # Pack consecutive small fresh jobs into one job of up to FRESH_PART windows, so the
-        # workers are balanced by windows rather than tasks. The worker runs a pack's jobs in
-        # order and the results are unpacked in order below: the output is unchanged.
-        packed_jobs = _pack_jobs(jobs, corpus_mode=params["corpus_mode"])
-        log(f"build: packed {n_tasks} fresh jobs into {len(packed_jobs)} (FRESH_PART={FRESH_PART})")
-        jobs = packed_jobs
-    results, pool = _imap(run_job, jobs, args.jobs, chunksize=1 if fresh else 4)
+    jobs = [(task, params) for task in planned["tasks"] if profile_w.get(task["image"]["profile"], 1.0) > 0]
+    assign_fresh_slots(jobs, fresh_state)
+    # Split large fresh tasks into parts of at most FRESH_PART windows (consumed in order, so the
+    # output is unchanged), then pack small consecutive jobs to balance workers by windows.
+    split_jobs = []
+    for task, p in jobs:
+        count = task.get("count", 0) if "fresh_slot" in task else 0
+        if count > FRESH_PART:
+            split_jobs.extend((task, p, (k0, min(count, k0 + FRESH_PART))) for k0 in range(0, count, FRESH_PART))
+        else:
+            split_jobs.append((task, p))
+    n_tasks = len(split_jobs)
+    jobs = _pack_jobs(split_jobs)
+    log(f"build: packed {n_tasks} fresh jobs into {len(jobs)} (FRESH_PART={FRESH_PART})")
+    results, pool = _imap(run_job, jobs, args.jobs)
     build_started = time.monotonic()
     max_rss = 0
     written_so_far = 0
@@ -2399,16 +1890,14 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             first_part = len(job) < 3 or job[2][0] == 0
             written_so_far += len(result["records"])
             max_rss = max(max_rss, result.pop("max_rss_kib", 0))
-            if n % PROGRESS_EVERY == 0 or (fresh and n % 500 == 0):
+            if n % 500 == 0:
                 elapsed = time.monotonic() - build_started
                 log(f"build: {n}/{n_tasks} tasks, {written_so_far} windows, {n / elapsed:.1f} tasks/s, "
                     f"{written_so_far / elapsed:.1f} windows/s, peak worker RSS {max_rss / 1024:.0f} MiB")
             enc, img = task["encoding"], task["image"]
-            if fresh_state is not None:
-                record_fresh_result(fresh_state, task, result)
-            _MAPPINGS.merge(result.get("mappings", ()))  # so --verify reuses them
+            record_fresh_result(fresh_state, task, result)
             level = f"L{enc['level']}"
-            for split in ((task["split"],) if task["split"] else ("train", "seen")):
+            for split in ("train", "seen"):
                 cell = cells.setdefault(split, {}).setdefault(_tier(img), {}).setdefault(img["project"], {}) \
                     .setdefault(level, {"windows": 0, "eligible_bytes": 0, "tasks": 0})
                 cell["eligible_bytes"] += int(result["eligible_bytes"])
@@ -2426,9 +1915,6 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                 coverage["windows_by_lane"][lane] = coverage["windows_by_lane"].get(lane, 0) + 1
             for n in range(1, 5):
                 coverage["start_rows_by_length_parcels"][str(n)] += int(result["lengths"][n])
-            if result["register_count"] is not None:
-                coverage["randomized_register_counts"].setdefault(enc["dir"], [])
-                coverage["randomized_register_counts"][enc["dir"]].append(result["register_count"])
             if result.get("register_counts"):
                 coverage["randomized_register_counts"].setdefault(enc["dir"], [])
                 coverage["randomized_register_counts"][enc["dir"]].extend(result["register_counts"])
@@ -2457,15 +1943,13 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                                         if cell["eligible_bytes"] else None)
     composition = {"cells": _sorted_tree(cells), "compiler": _sorted_tree(by_compiler),
                    "profile": _sorted_tree(by_profile)}
-    if budget is not None:
-        written = counts["train"]["windows"] + counts["seen"]["windows"]
-        budget["quotas"]["written"] = written
-        if written != budget["quotas"]["placed"]:  # capacity was measured with the same rng: never expected
-            budget["warnings"].append(f"wrote {written} train+seen windows, planned {budget['quotas']['placed']}")
+    written = counts["train"]["windows"] + counts["seen"]["windows"]
+    budget["quotas"]["written"] = written
+    if written != budget["quotas"]["placed"]:  # capacity was measured with the same rng: never expected
+        budget["warnings"].append(f"wrote {written} train+seen windows, planned {budget['quotas']['placed']}")
     document = dataset_document(args, index, planned, counts, dict(sorted(stats.items())), coverage, shards,
-                                budget, composition, disjoint_checked)
-    if fresh_state is not None:
-        finish_fresh(fresh_state, document, planned, args)
+                                budget, composition)
+    finish_fresh(fresh_state, document, planned, args)
     (args.out / "dataset.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     total = sum(c["windows"] for c in counts.values())
     log(f"wrote {total} windows: " + ", ".join(f"{s}={counts[s]['windows']}" for s in SPLITS))
@@ -2534,14 +2018,14 @@ class RecordVerifier:
     collects their results in shard and record order.
     """
 
-    def __init__(self, out: Path, scrambled: Path):
+    def __init__(self, out: Path, root: Path):
         self.out = out
-        self.scrambled = scrambled
+        self.root = root
         self.document = json.loads((out / "dataset.json").read_text(encoding="utf-8"))
         params = self.document["parameters"]
         self.window_bytes, self.align, self.max_chunks = params["window_bytes"], params["align"], params["max_chunks"]
         self.table = load_encoding_table(out, self.document)
-        self.encodings = self.document["encodings"] if self.table is None else self.document["template_encodings"]
+        self.encodings = self.document["template_encodings"]
         self.images = self.document["images"]
         self.held_seeds = set(self.document["splits"]["seeds"]["heldout"])
         splits = self.document["splits"]
@@ -2551,10 +2035,7 @@ class RecordVerifier:
         self.resolve = functools.lru_cache(maxsize=8)(self._load)
 
     def encoding(self, encoding_id: int) -> dict[str, Any]:
-        """The encoding row of a record: from ``encodings`` or, in a fresh-encodings dataset, from
-        ``encodings.npz`` (an identity row resolves to its template; a fresh row is marked ``fresh``)."""
-        if self.table is None:
-            return self.encodings[encoding_id]
+        """The ``encodings.npz`` row of a record (an identity row resolves to its template)."""
         ids = self.table["encoding_id"]
         i = int(np.searchsorted(ids, encoding_id))
         if i >= len(ids) or int(ids[i]) != encoding_id:
@@ -2576,15 +2057,16 @@ class RecordVerifier:
         enc = self.encoding(encoding_id)
         img = self.images[image_id]
         if not enc.get("fresh"):
-            return load_image(self.scrambled, enc, img["stem"], bit_labels=False)
+            return load_image(self.root, img["stem"], bit_labels=False)
         # A fresh encoding is derived again from its recorded seed, level, randomize and image.
-        source = fresh_source(self.scrambled, img, enc["template"]["dir"])
-        scrambled, loaded = fresh_scramble(enc["seed"], enc["scrambler_level"], enc["randomize"], img["stem"],
-                                           source, bit_labels=False)
-        if scrambled.language_id != enc["language_id"]:
-            raise ValueError(f"fresh seed {enc['seed']}: derived language_id {scrambled.language_id} != "
+        source = fresh_source(self.root, img)
+        mapping, loaded = fresh_scramble(enc["seed"], enc["scrambler_level"], enc["randomize"], img["stem"],
+                                         source, bit_labels=False)
+        lid = language_id(mapping)
+        if lid != enc["language_id"]:
+            raise ValueError(f"fresh seed {enc['seed']}: derived language_id {lid} != "
                              f"{ENCODINGS_FILE} {enc['language_id']}")
-        if enc["scrambler_level"] == 1 and scrambled.mapping.parcel_endian != "big":
+        if enc["scrambler_level"] == 1 and mapping.parcel_endian != "big":
             raise ValueError(f"fresh seed {enc['seed']}: scrambler level 1 with little-endian parcels")
         return loaded
 
@@ -2676,14 +2158,14 @@ def _verify_slice(task: tuple[str, str, int, int | None]) -> tuple[int, list[lis
     return n, list(records)
 
 
-def verify(out: Path, scrambled: Path, jobs: int = 1) -> list[str]:
+def verify(out: Path, root: Path, jobs: int = 1) -> list[str]:
     """Verify every shard listed in ``out/dataset.json``; return error messages (empty = pass).
 
     With ``jobs`` > 1 the records are checked in a fork pool, in slices of shards, and the
     results are collected in shard and record order, so the messages, their order and the
     error limit are those of the serial run.
     """
-    verifier = RecordVerifier(out, scrambled)
+    verifier = RecordVerifier(out, root)
     document = verifier.document
     shard_size = document["parameters"]["shard_size"]
     listed = {split: document["shards"].get(split, []) for split in SPLITS}
@@ -2720,10 +2202,8 @@ def verify(out: Path, scrambled: Path, jobs: int = 1) -> list[str]:
             if seen_count != document["counts"][split]["windows"]:
                 errors.append(f"{split}: {seen_count} records != dataset.json count "
                               f"{document['counts'][split]['windows']}")
-        if verifier.table is not None:
-            errors.extend(fresh_table_errors(out, document, verifier.table, scrambled)[:VERIFY_ERROR_LIMIT + 1 - len(errors)])
-        if document["parameters"].get("sampling") == "budgeted":
-            errors.extend(overlap_errors(out, document, VERIFY_ERROR_LIMIT + 1 - len(errors)))
+        errors.extend(fresh_table_errors(out, document, verifier.table)[:VERIFY_ERROR_LIMIT + 1 - len(errors)])
+        errors.extend(overlap_errors(out, document, VERIFY_ERROR_LIMIT + 1 - len(errors)))
         return errors
     finally:
         if pool is not None:
@@ -2731,14 +2211,13 @@ def verify(out: Path, scrambled: Path, jobs: int = 1) -> list[str]:
             pool.join()
 
 
-def fresh_table_errors(out: Path, document: dict[str, Any], table: dict[str, np.ndarray],
-                       scrambled: Path) -> list[str]:
+def fresh_table_errors(out: Path, document: dict[str, Any], table: dict[str, np.ndarray]) -> list[str]:
     """Checks of ``encodings.npz`` against the records and the fresh-encoding rules.
 
     Rows sorted and unique; per row, ``windows`` equals the records using it; every fresh row
     has one window, its own seed (inside its slot's range, not held out, not used by a
-    --disjoint-from dataset) and its own language_id (distinct from every other row's, from
-    every encoding of the --disjoint-from datasets and of the scrambled input's index).
+    --disjoint-encodings-from dataset) and its own language_id (distinct from every other row's
+    and from every encoding of the --disjoint-encodings-from datasets).
     """
     errors: list[str] = []
     spec, fresh = document["encodings"], document["fresh_encodings"]
@@ -2784,14 +2263,6 @@ def fresh_table_errors(out: Path, document: dict[str, Any], table: dict[str, np.
     prefix = spec["language_id_prefix"]
     mine = {prefix + lid.decode("ascii") for lid in lids.tolist()}
     others = []
-    index_path = scrambled / "index.json"
-    if index_path.is_file():
-        index = json.loads(index_path.read_text(encoding="utf-8"))
-        others.append(("the scrambled index", set(), {e["language_id"] for e in index["encodings"] if e.get("language_id")}))
-    elif not (scrambled / IDENTITY_DIR).is_dir() and any(scrambled.glob("*.ranges.json")):
-        pass  # --corpus: virtual templates have no language_ids
-    else:
-        errors.append(f"{index_path} not found: cannot check fresh language_ids against it")
     for d in document["parameters"].get("disjoint_from", []) + document["parameters"].get("disjoint_encodings_from", []):
         try:
             other = json.loads((Path(d) / "dataset.json").read_text(encoding="utf-8"))
@@ -2810,12 +2281,9 @@ def fresh_table_errors(out: Path, document: dict[str, Any], table: dict[str, np.
     return errors
 
 
-def _overlap_keys(document: dict[str, Any], table: dict[str, np.ndarray] | None, enc: np.ndarray):
-    """Overlap key per record and a namer: (encoding_id) normally; with fresh encodings an ordinary
-    window counts under its template (its positions come from the template task) and a
-    randomized one under its own encoding."""
-    if table is None:
-        return enc, lambda k: document["encodings"][k]["dir"]
+def _overlap_keys(document: dict[str, Any], table: dict[str, np.ndarray], enc: np.ndarray):
+    """Overlap key per record and a namer: an ordinary window counts under its template (its
+    positions come from the template task), a randomized one under its own encoding."""
     templates = document["template_encodings"]
     rows = np.clip(np.searchsorted(table["encoding_id"], enc), 0, len(table["encoding_id"]) - 1)
     own = table["randomize"][rows] & (table["seed"][rows] >= 0)
@@ -2827,7 +2295,7 @@ def overlap_errors(out: Path, document: dict[str, Any], limit: int) -> list[str]
     """Budgeted datasets: no byte of an (encoding, image) may be in two windows (any splits).
 
     Every chunk of every listed shard becomes an interval keyed by (encoding_id, image_id)
-    (with fresh encodings, see ``_overlap_keys``); sorted by start within a key, an overlap
+    (see ``_overlap_keys``); sorted by start within a key, an overlap
     shows as a start below the previous end.
     """
     table = load_encoding_table(out, document)
@@ -2880,13 +2348,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 3
     if args.verify or args.verify_only:
         started = time.monotonic()
-        errors = verify(args.out, args.root, args.jobs)
+        errors = verify(args.out, args.corpus, args.jobs)
         seconds = time.monotonic() - started
-        try:  # fresh-encodings datasets only (verify derives every encoding again: its cost matters)
+        try:
             document = json.loads((args.out / "dataset.json").read_text())
-            if isinstance(document.get("encodings"), dict):
-                total = sum(c["windows"] for c in document["counts"].values())
-                log(f"verify: {total} records in {seconds:.1f}s ({total / max(seconds, 1e-9):.1f} records/s)")
+            total = sum(c["windows"] for c in document["counts"].values())
+            log(f"verify: {total} records in {seconds:.1f}s ({total / max(seconds, 1e-9):.1f} records/s)")
         except (OSError, ValueError, KeyError):
             pass
         if errors:
