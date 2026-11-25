@@ -24,20 +24,13 @@ Per row: ``start`` 1 on an instruction's first row, ``length`` its output length
 (1-4) on start rows, ``instr_class`` the index of its ``spec_id`` in ``isa.INSTRUCTIONS`` (0-84,
 ``padding.nop`` = 85) on start rows and -1 elsewhere.
 
-Everything is driven by the image's ``ad-scrambler-mapping/2`` document (``truth/mappings/<stem>.json``,
-or ``<stem>.json.gz``; ``mapping_path`` finds it through the encoding's manifest): its format
-layouts give the bit positions and ``image.instructions`` / ``image.padding`` give every
+Everything is driven by the image's ``ad-scrambler-mapping/2`` document: its format layouts give the bit positions and ``image.instructions`` / ``image.padding`` give every
 instruction's output offset. The identity lane has no mapping; it uses the source formats and
 ``analyze_image`` at level 0.
 """
 from __future__ import annotations
 
 import bisect
-import functools
-import gzip
-import hashlib
-import json
-import pickle
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -50,18 +43,15 @@ from harness.scrambler.isa import (
     encode_instruction,
 )
 from harness.scrambler.layout import FormatLayout
-from harness.scrambler.mapping import Mapping, mapping_from_json
+from harness.scrambler.mapping import Mapping
 from harness.scrambler.randomized import PADDING_SPEC, format_id_for_spec
 from harness.scrambler.transform import decode_scrambled, encode_scrambled
 
 __all__ = [
     "CLASS_INDEX", "CLASS_NAMES", "CodeRows", "Encoding", "FIELD_TYPE_NAMES", "FT_FIXED", "FT_IMMEDIATE",
     "FT_NOT_CODE", "FT_OTHER", "FT_REGISTER", "ImageLabels", "InstructionLabels",
-    "InstructionRecord", "KIND_FIELD_TYPE", "LoadedImage", "OffsetMap", "PADDING_CLASS",
-    "grid_bit", "instruction_labels", "label_image", "label_transformed_image", "load_identity_image",
-    "load_scrambled_image",
-    "ValidatedMappings", "mapping_path", "mapping_records", "read_mapping_bytes",
-    "read_mapping_text",
+    "KIND_FIELD_TYPE", "LoadedImage", "OffsetMap", "PADDING_CLASS",
+    "instruction_labels", "label_transformed_image", "load_identity_image",
 ]
 
 FT_FIXED, FT_REGISTER, FT_IMMEDIATE, FT_OTHER, FT_NOT_CODE = range(5)
@@ -72,12 +62,6 @@ CLASS_NAMES: tuple[str, ...] = (*(spec.spec_id for spec in INSTRUCTIONS), PADDIN
 CLASS_INDEX = {name: index for index, name in enumerate(CLASS_NAMES)}
 PADDING_CLASS = CLASS_INDEX[PADDING_SPEC]
 FIXED_FIELD_NAME = "<fixed>"
-
-
-def grid_bit(logical: int, parcel_endian: str) -> int:
-    """Grid bit (offset from the instruction's first row) of a logical instruction bit."""
-    parcel, bit = divmod(logical, 16)
-    return 16 * parcel + (bit ^ 8 if parcel_endian == "big" else bit)
 
 
 @dataclass(frozen=True)
@@ -230,20 +214,6 @@ class Encoding:
         return encode_scrambled(spec_id, values, self.mapping)
 
 
-@dataclass(frozen=True)
-class InstructionRecord:
-    """One instruction in OUTPUT coordinates."""
-
-    offset: int
-    size: int
-    spec_id: str
-
-
-def mapping_records(document: dict[str, Any]) -> list[InstructionRecord]:
-    """Instruction records of a mapping document, with code padding as ``padding.nop`` records."""
-    return _records_from_arrays(*_document_record_arrays(document))
-
-
 def _document_record_arrays(document: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """(offsets, sizes, spec ids) of ``mapping_records`` without building record objects.
 
@@ -263,10 +233,6 @@ def _document_record_arrays(document: dict[str, Any]) -> tuple[np.ndarray, np.nd
     offs = np.asarray(offsets, dtype=np.int64)
     order = np.argsort(offs, kind="stable")
     return offs[order], np.asarray(sizes, dtype=np.int64)[order], [specs[i] for i in order.tolist()]
-
-
-def _records_from_arrays(offsets: np.ndarray, sizes: np.ndarray, specs: Sequence[str]) -> list[InstructionRecord]:
-    return [InstructionRecord(o, n, s) for o, n, s in zip(offsets.tolist(), sizes.tolist(), specs)]
 
 
 class OffsetMap:
@@ -363,38 +329,6 @@ class ImageLabels:
     def code_rows(self) -> np.ndarray:
         return self.cover >= 0
 
-    @property
-    def records(self) -> list[InstructionRecord]:
-        """Instruction records sorted by offset."""
-        return _records_from_arrays(self.record_offsets, self.record_sizes, self.record_specs)
-
-
-def label_image(data: bytes, encoding: Encoding, records: Sequence[InstructionRecord]) -> ImageLabels:
-    """Write every record's labels into whole-image arrays.
-
-    Raises:
-        ValueError: Records overlap, are misaligned, leave the image, or disagree with the
-            encoding's output length for their spec.
-    """
-    ordered = sorted(records, key=lambda r: r.offset)
-    return _label_arrays(data, encoding, np.asarray([r.offset for r in ordered], dtype=np.int64),
-                         np.asarray([r.size for r in ordered], dtype=np.int64),
-                         [r.spec_id for r in ordered], bit_labels=True)
-
-
-def _label_image_loop(data: bytes, encoding: Encoding, ordered: Sequence[InstructionRecord]) -> None:
-    """The record checks of ``label_image``, one record at a time: raises the first error."""
-    end_prev = 0
-    for rec in ordered:
-        if rec.offset % 2 or rec.offset < end_prev or rec.offset + rec.size > len(data):
-            raise ValueError(f"instruction record at {rec.offset:#x} is misaligned, overlapping or out of bounds")
-        lab = encoding.labels(rec.spec_id)
-        if lab.length_bits != rec.size * 8:
-            raise ValueError(f"{rec.spec_id} at {rec.offset:#x}: record size {rec.size} != layout "
-                             f"{lab.length_bits // 8}")
-        CLASS_INDEX[rec.spec_id]
-        end_prev = rec.offset + rec.size
-
 
 def _label_arrays(data: bytes, encoding: Encoding, offsets: np.ndarray, sizes: np.ndarray,
                   specs: Sequence[str], *, bit_labels: bool) -> ImageLabels:
@@ -479,108 +413,6 @@ class LoadedImage:
     offsets: OffsetMap
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def read_mapping_bytes(path: Path) -> bytes:
-    """UTF-8 bytes of a mapping file's text, gunzipped when it is gzip data (``.json.gz``)."""
-    raw = Path(path).read_bytes()
-    if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
-    return raw
-
-
-def read_mapping_text(path: Path) -> str:
-    """Text of a mapping file, gunzipped when it is gzip data (``.json.gz``)."""
-    return read_mapping_bytes(path).decode("utf-8")
-
-
-class ValidatedMappings:
-    """Mappings validated by ``mapping_from_json`` in this run, reused for identical text.
-
-    Keyed by the sha256 of the mapping text's bytes: a text is validated the first time it is
-    seen and every later load of byte-identical text reuses that validated ``Mapping`` (and one
-    ``Encoding`` per distinct mapping, so label tables are built once). Text whose bytes were
-    never validated is always validated. Mappings are kept pickled (deduplicated by the
-    pickle's sha256: the images of one encoding directory share one codebook), so a registry
-    can be filled in worker processes and merged in the parent (``drain`` / ``merge``).
-    """
-
-    def __init__(self) -> None:
-        self.by_text: dict[bytes, bytes] = {}   # sha256(text bytes) -> sha256(pickle)
-        self.pickles: dict[bytes, bytes] = {}   # sha256(pickle) -> pickle of the validated Mapping
-        self._encodings: dict[bytes, Encoding] = {}
-        self._new: list[tuple[bytes, bytes]] = []
-        self._sent: set[bytes] = set()
-
-    def __len__(self) -> int:
-        return len(self.by_text)
-
-    def encoding(self, raw: bytes, text: str | None = None) -> Encoding:
-        """The validated encoding of mapping text ``raw`` (validating it when it is new)."""
-        key = hashlib.sha256(raw).digest()
-        digest = self.by_text.get(key)
-        if digest is None:
-            mapping = mapping_from_json(raw.decode("utf-8") if text is None else text)
-            blob = pickle.dumps(mapping, protocol=pickle.HIGHEST_PROTOCOL)
-            digest = hashlib.sha256(blob).digest()
-            self.by_text[key] = digest
-            self.pickles.setdefault(digest, blob)
-            self._new.append((key, digest))
-            return self._encodings.setdefault(digest, Encoding(mapping))
-        encoding = self._encodings.get(digest)
-        if encoding is None:
-            encoding = self._encodings[digest] = Encoding(pickle.loads(self.pickles[digest]))
-        return encoding
-
-    def drain(self) -> list[tuple[bytes, bytes, bytes | None]]:
-        """Entries added since the last drain: (text sha, pickle sha, pickle or None when this
-        registry already handed that pickle out)."""
-        out = []
-        for key, digest in self._new:
-            blob = None if digest in self._sent else self.pickles[digest]
-            self._sent.add(digest)
-            out.append((key, digest, blob))
-        self._new = []
-        return out
-
-    def merge(self, entries: Iterable[tuple[bytes, bytes, bytes | None]]) -> None:
-        for key, digest, blob in entries:
-            if blob is not None:
-                self.pickles.setdefault(digest, blob)
-            if digest in self.pickles:
-                self.by_text.setdefault(key, digest)
-
-
-@functools.lru_cache(maxsize=64)
-def _manifest_mappings(manifest: str, mtime_ns: int, size: int) -> dict[str, str]:
-    document = json.loads(Path(manifest).read_text(encoding="utf-8"))
-    return {b["name"]: b["mapping"] for b in document.get("binaries", []) if "mapping" in b}
-
-
-def mapping_path(encoding_dir: Path, stem: str) -> Path:
-    """Mapping file of ``stem`` in one scrambled encoding directory.
-
-    Uses ``binaries[].mapping`` of ``truth/manifest.json`` (so ``.json`` and ``.json.gz`` both
-    work); without a manifest entry, the first existing of ``truth/mappings/<stem>.json`` and
-    ``<stem>.json.gz``, else the ``.json`` path.
-    """
-    base = Path(encoding_dir)
-    manifest = base / "truth" / "manifest.json"
-    try:
-        st = manifest.stat()
-    except OSError:
-        st = None
-    if st is not None:
-        rel = _manifest_mappings(str(manifest), st.st_mtime_ns, st.st_size).get(stem)
-        if rel is not None:
-            return base / rel
-    plain = base / "truth" / "mappings" / f"{stem}.json"
-    packed = plain.with_name(f"{stem}.json.gz")
-    return packed if not plain.exists() and packed.exists() else plain
-
-
 @dataclass
 class CodeRows:
     """Row-only view of an image for window sampling (``WindowSampler`` reads these three)."""
@@ -596,83 +428,9 @@ class CodeRows:
 _MISSING = object()
 
 
-def _top_level_value(text: str, key: str) -> Any:
-    """Value of a top-level key of an ``indent=2`` JSON object text, or ``_MISSING``.
-
-    In such text a depth-1 key is the only thing that can follow a newline and exactly two
-    spaces (strings hold no raw newlines, deeper keys are indented further).
-    """
-    marker = f'\n  "{key}": '
-    at = text.find(marker)
-    if at < 0:
-        return _MISSING
-    return json.JSONDecoder().raw_decode(text, at + len(marker))[0]
-
-
-def _ordinary_code_rows(data: bytes, text: str, bin_path: Path) -> CodeRows | None:
-    """Code rows of a VALIDATED ordinary (non-randomized) mapping from its ``code_ranges``.
-
-    ``mapping_from_json`` guarantees that an ordinary mapping's instruction records tile its
-    code ranges exactly (same input and output offsets, no padding) and that the ranges are
-    even, sorted and inside the image, so the rows the records cover are the rows of the code
-    ranges; this skips parsing the instruction list. None when the text is not laid out as
-    expected (the caller then parses the whole document).
-    """
-    if not text.startswith('{\n  "'):
-        return None
-    output, ranges = _top_level_value(text, "output"), _top_level_value(text, "code_ranges")
-    if output is _MISSING or ranges is _MISSING:
-        return None
-    if output["size"] != len(data) or output["sha256"] != _sha256(data):
-        raise ValueError(f"{bin_path}: bytes do not match the mapping's output size/sha256")
-    rows = (len(data) + 1) // 2
-    mark = np.zeros(rows + 1, dtype=np.int64)
-    for start, end in ranges:
-        mark[start // 2] += 1
-        mark[end // 2] -= 1
-    return CodeRows(bytes(data), np.cumsum(mark[:-1]) > 0)
-
-
-def load_scrambled_image(bin_path: Path, mapping_path: Path, *, bit_labels: bool = True,
-                         mappings: ValidatedMappings | None = None, code_rows_only: bool = False) -> LoadedImage:
-    """Load a scrambled image and its ``ad-scrambler-mapping/2`` truth record.
-
-    ``mapping_path`` may be plain JSON or gzip-compressed JSON. ``bit_labels`` False skips the
-    per-bit arrays (``field_type``/``field_id`` None; rows, records and checks as usual).
-    ``code_rows_only`` returns ``labels`` as ``CodeRows`` (what window sampling needs; for an
-    ordinary mapping read from its validated code ranges, without the instruction list).
-    ``mappings`` reuses mappings already validated from byte-identical text.
-    """
-    data = Path(bin_path).read_bytes()
-    raw = read_mapping_bytes(mapping_path)
-    text = raw.decode("utf-8")
-    if code_rows_only:
-        encoding = mappings.encoding(raw, text) if mappings is not None else Encoding(mapping_from_json(text))
-        if not encoding.mapping.randomize:
-            rows = _ordinary_code_rows(data, text, bin_path)
-            if rows is not None:
-                return LoadedImage(rows, encoding, OffsetMap(None, False))
-        document = json.loads(text)
-    else:
-        document = json.loads(text)
-        if mappings is None:
-            encoding = Encoding(mapping_from_json(text))
-        else:
-            encoding = mappings.encoding(raw, text)
-    mapping = encoding.mapping
-    output = document["output"]
-    if output["size"] != len(data) or output["sha256"] != _sha256(data):
-        raise ValueError(f"{bin_path}: bytes do not match the mapping's output size/sha256")
-    labels = _label_arrays(data, encoding, *_document_record_arrays(document),
-                           bit_labels=bit_labels and not code_rows_only)
-    if code_rows_only:
-        labels = CodeRows(labels.data, labels.code_rows)
-    return LoadedImage(labels, encoding, OffsetMap(document["image"], mapping.randomize))
-
-
 def label_transformed_image(data: bytes, mapping: Mapping, image: dict[str, Any], *,
                             bit_labels: bool = True) -> LoadedImage:
-    """``load_scrambled_image`` without the JSON round trip, for an image transformed in memory.
+    """Labels for an image transformed in memory (no mapping JSON round trip).
 
     ``data`` is ``transform_image``'s output bytes, ``mapping`` the mapping it used and
     ``image`` its ``image`` metadata (what ``mapping_to_json`` writes under ``image``). The

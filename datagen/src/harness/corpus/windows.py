@@ -131,7 +131,6 @@ class WindowSampler:
         self._origin_code = np.concatenate(([0], np.cumsum(code * union)))
         self._label_code = ({label: np.concatenate(([0], np.cumsum(code * m))) for label, m in masks.items()}
                             if len(masks) > 1 else {"excluded_origin": self._origin_code})
-        self._candidates: dict[int, np.ndarray] = {}
         # Eligible code: code rows with no excluded byte and outside every share-test interval.
         row_blocked = np.zeros(labels.rows * 2, dtype=np.int64)
         row_blocked[:self.size] = np.diff(self._blocked)
@@ -183,7 +182,6 @@ class WindowSampler:
         self._origin_code = origin
         self._label_code = (dict(zip(groups, per_label)) if per_label is not None
                             else {"excluded_origin": self._origin_code})
-        self._candidates = {}
         self._eligible = eligible
         self.eligible_bytes = 2 * int(self._eligible[-1])
         return True
@@ -233,18 +231,6 @@ class WindowSampler:
     def _rows(self, prefix: np.ndarray, offset: np.ndarray | int, size: int):
         return prefix[(offset + size) // 2] - prefix[offset // 2]
 
-    def candidates(self, size: int) -> np.ndarray:
-        """Aligned chunk offsets of ``size`` bytes that avoid every excluded byte."""
-        cached = self._candidates.get(size)
-        if cached is None:
-            if size > self.size:
-                cached = np.zeros(0, dtype=np.int64)
-            else:
-                offs = np.arange(0, self.size - size + 1, self.align, dtype=np.int64)
-                cached = offs[(self._blocked[offs + size] - self._blocked[offs]) == 0]
-            self._candidates[size] = cached
-        return cached
-
     def window_ok(self, chunks: Sequence[Chunk]) -> tuple[bool, str]:
         code = sum(int(self._rows(self._code, c.offset, c.size)) for c in chunks)
         origin = sum(int(self._rows(self._origin_code, c.offset, c.size)) for c in chunks)
@@ -263,68 +249,6 @@ class WindowSampler:
         code = self._rows(self._code, offs, size)
         origin = self._rows(self._origin_code, offs, size)
         return (code >= self.min_code_frac * (size // 2)) & ~((code > 0) & (origin > ORIGIN_MAX_SHARE * code))
-
-    def stride(self, stride: int) -> tuple[list[list[Chunk]], dict[str, int]]:
-        """Single-chunk windows at offsets 0, stride, 2*stride, ...; filtered windows are skipped."""
-        stats = {"excluded_range": 0, "low_code": 0, "excluded_origin": 0,
-                 **{label: 0 for label in self.labels_excluded}}
-        out = []
-        size = self.window_bytes
-        for off in range(0, self.size - size + 1, stride):
-            if self._blocked[off + size] - self._blocked[off]:
-                stats["excluded_range"] += 1
-                continue
-            chunks = [Chunk(off, size)]
-            ok, reason = self.window_ok(chunks)
-            if not ok:
-                stats[reason] += 1
-                continue
-            out.append(chunks)
-        return out, stats
-
-    def sample(self, rng: np.random.Generator, count: int, max_chunks: int,
-               max_attempts: int | None = None) -> tuple[list[list[Chunk]], dict[str, int]]:
-        """Draw up to ``count`` distinct windows of 1..max_chunks chunks."""
-        stats = {"no_position": 0, "low_code": 0, "excluded_origin": 0, "duplicate": 0,
-                 **{label: 0 for label in self.labels_excluded}}
-        units = self.window_bytes // self.align
-        attempts = max_attempts if max_attempts is not None else 20 * count
-        seen: set[tuple[Chunk, ...]] = set()
-        out: list[list[Chunk]] = []
-        single = self.candidates(self.window_bytes)
-        single = single[self._single_ok(single)] if len(single) else single
-        for _ in range(attempts):
-            if len(out) >= count:
-                break
-            k = int(rng.integers(1, min(max_chunks, units) + 1))
-            if k == 1:
-                if not len(single):
-                    stats["no_position"] += 1
-                    continue
-                chunks = [Chunk(int(single[rng.integers(len(single))]), self.window_bytes)]
-            else:
-                cuts = np.sort(rng.choice(np.arange(1, units), size=k - 1, replace=False))
-                bounds = np.concatenate(([0], cuts, [units])) * self.align
-                chunks = []
-                for size in np.diff(bounds):
-                    cand = self.candidates(int(size))
-                    if not len(cand):
-                        break
-                    chunks.append(Chunk(int(cand[rng.integers(len(cand))]), int(size)))
-                if len(chunks) != k:
-                    stats["no_position"] += 1
-                    continue
-                ok, reason = self.window_ok(chunks)
-                if not ok:
-                    stats[reason] += 1
-                    continue
-            key = tuple(chunks)
-            if key in seen:
-                stats["duplicate"] += 1
-                continue
-            seen.add(key)
-            out.append(chunks)
-        return out, stats
 
     def sample_disjoint(self, rng: np.random.Generator, count: int | None, max_chunks: int,
                         patience: int = DISJOINT_PATIENCE) -> tuple[list[list[Chunk]], dict[str, int]]:
