@@ -81,7 +81,7 @@ from harness.corpus.elf import (  # noqa: E402
 )
 from harness.scrambler import analyze_image, load_code_map  # noqa: E402
 
-EXPORTER = REPO / "tests/harness/scrambler/fixtures/export_sidecar.py"
+EXPORTER = REPO / "scripts/export_sidecar.py"
 ISAS = {"rv32imc": ["-march=rv32imc", "-mabi=ilp32"], "rv32i": ["-march=rv32i", "-mabi=ilp32"]}
 # Compiler and code-generation flags live in corpus/profiles.toml; link flags are shared.
 OPTS = ("O0", "O1", "O2", "O3", "Os", "Oz")  # levels a profile may list, in display order
