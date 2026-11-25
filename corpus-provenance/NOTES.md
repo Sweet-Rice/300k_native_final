@@ -12,8 +12,8 @@ Collected 2026-11-24 from the working folders on acl-msi-ws02. Everything needed
 | `tools/`, `base/`, `corpus2/`, `corpus2b/`, `corpus3/`, `scramble/` | builder scripts, manifests, profiles, splits, checksums |
 | **missing** | the base corpus's source archives (see "Sources and pinning") |
 
-Run `tools/build_corpus.py` from this folder: the profiles' `.tools/...` driver paths resolve through
-the `.tools` link. The base profiles' Clang path was changed from matchaBox's `/usr/bin/clang-19` to
+Rebuild with `datagen/scripts/build_corpus.py` (see `tools/SCRIPTS.md`): the profiles' `.tools/...`
+driver paths resolve through `datagen/.tools`. The base profiles' Clang path was changed from matchaBox's `/usr/bin/clang-19` to
 the bundled Clang 19.1.1 (same version), so all three parts now use identical profiles.
 
 ## The corpus in one table
@@ -33,8 +33,8 @@ image's hash (copied).
 
 | What | Where it is | Copied here |
 |---|---|---|
-| Corpus builder | `gen/scripts/build_corpus.py` (identical copy in `native_final/datagen/scripts/`) | `tools/build_corpus.py` |
-| Scrambler driver (template trees) | `gen/scripts/scramble_corpus.py` | `tools/scramble_corpus.py` |
+| Corpus builder | `gen/scripts/build_corpus.py` (identical copy in `native_final/datagen/scripts/`) | `tools/SCRIPTS.md` (in git, commit 26bb120) |
+| Scrambler driver (template trees) | `gen/scripts/scramble_corpus.py` | `tools/SCRIPTS.md` (in git, commit 26bb120) |
 | GCC | `gen/.tools/xpack-riscv-none-elf-gcc-15.2.0-1` (xPack GNU RISC-V Embedded GCC 15.2.0) | version + sha256 in `tools/` |
 | Clang | `gen/.tools/LLVM-19.1.1-Linux-X64` (clang 19.1.1) | version + sha256 in `tools/` |
 | Toolchain tarballs | `gen/.tools/dl/` | sha256 in `tools/toolchain-sha256.txt` |
