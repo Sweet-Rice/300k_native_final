@@ -257,7 +257,7 @@ def run(args: argparse.Namespace) -> int:
         for name, sets in monitors.items():
             t = time.perf_counter()
             if stage_b:
-                rec, line = evaluate_stage_b(model, sets, device, args.batch)
+                rec, line = evaluate_stage_b(model, sets, device, args.batch, args.eval_workers)
                 score = rec["summary"]["all"]["exact_format"]
                 better = score is not None and score > best
             else:

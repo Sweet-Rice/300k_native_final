@@ -46,6 +46,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--compile", action="store_true", help="torch.compile the encoder for training steps")
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--eval-every", type=int, default=2000)
+    p.add_argument("--eval-workers", type=int, default=8, help="processes scoring eval batches (0: none)")
     p.add_argument("--ckpt-every", type=int, default=2000)
     p.add_argument("--keep", type=int, default=3, help="step checkpoints kept (plus best.pt)")
     p.add_argument("--eval-at-start", action=argparse.BooleanOptionalAction, default=True)

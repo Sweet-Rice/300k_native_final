@@ -135,10 +135,17 @@ class MetricAccumulator:
             counts = score_batch({k: np.asarray(v)[ix] for k, v in batch.items()},
                                  *(np.asarray(x)[ix] for x in (pred_type, pred_field, pred_length, pred_cluster)))
             for key in (f"L{level}", "all"):
-                acc = self.levels.setdefault(key, {})
-                for k, v in counts.items():
-                    acc[k] = v if k not in acc else (acc[k] + v if k == "confusion" else
-                                                     tuple(a + b for a, b in zip(acc[k], v)))
+                self.add_counts(key, counts)
+
+    def add_counts(self, key: str, counts: dict) -> None:
+        acc = self.levels.setdefault(key, {})
+        for k, v in counts.items():
+            acc[k] = v if k not in acc else (acc[k] + v if k == "confusion" else
+                                             tuple(a + b for a, b in zip(acc[k], v)))
+
+    def merge(self, other_levels: dict) -> None:
+        for key, counts in other_levels.items():
+            self.add_counts(key, counts)
 
     def result(self) -> dict[str, dict[str, float | None]]:
         out = {}

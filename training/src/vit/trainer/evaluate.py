@@ -1,6 +1,9 @@
 """Evaluation on fixed monitor windows. Each function returns a record and the line printed for it."""
 from __future__ import annotations
 
+import concurrent.futures
+import multiprocessing
+
 import numpy as np
 import torch
 
@@ -51,15 +54,48 @@ def evaluate_stage_a(model, monitor: dict, device: torch.device, batch_size: int
     return rec, f"loss {rec['loss']:.4f} acc {100 * rec['acc']:.1f}%  per level loss/acc% {levels}"
 
 
+def _score(labels, ptype, grouping, plen, emb, emb_batch, emb_start) -> list[dict]:
+    """Metric counts of one batch per threshold (numpy only, so a worker process can run it)."""
+    cluster = clusters_from_embeddings(emb, emb_batch, emb_start, labels["instr_row"].shape)
+    out = []
+    for th in THRESHOLDS:
+        acc = MetricAccumulator()
+        acc.add(labels, ptype, decode_fields(grouping, labels["instr_row"], th), plen, cluster)
+        out.append(acc.levels)
+    return out
+
+
 def _f(x: float | None) -> str:
     return "n/a" if x is None else f"{x:.3f}"
 
 
 @torch.no_grad()
-def evaluate_stage_b(model, sets: dict, device: torch.device, batch_size: int) -> tuple[dict, str]:
-    """Losses (batch means weighted by windows) and metrics, overall ("all") and per level."""
+def evaluate_stage_b(model, sets: dict, device: torch.device, batch_size: int,
+                     workers: int = 8) -> tuple[dict, str]:
+    """Losses (batch means weighted by windows) and metrics, overall ("all") and per level.
+    Scoring (CPU) runs in ``workers`` processes while the GPU encodes the next batches; counts
+    merge in batch order, so the result equals workers=0."""
     accs = [MetricAccumulator() for _ in THRESHOLDS]
     sums: dict[str, dict[str, float]] = {}
+    pool = (concurrent.futures.ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+            if workers > 0 else None)
+    pending: list = []
+
+    def merge(levels_per_threshold: list[dict]) -> None:
+        for acc, levels in zip(accs, levels_per_threshold):
+            acc.merge(levels)
+
+    try:
+        _encode_and_score(model, sets, device, batch_size, sums, pool, pending, merge)
+        while pending:
+            merge(pending.pop(0).result())
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+    return _report(accs, sums)
+
+
+def _encode_and_score(model, sets, device, batch_size, sums, pool, pending, merge) -> None:
     for k, ws in sorted(sets.items()):
         for lo in range(0, len(ws), batch_size):
             cpu = ws.batch(np.arange(lo, min(lo + batch_size, len(ws))))
@@ -72,13 +108,19 @@ def evaluate_stage_b(model, sets: dict, device: torch.device, batch_size: int) -
                 for t in TERMS:
                     s[t] += float(terms[t]) * len(cpu["bits"])
                 s["n"] += len(cpu["bits"])
-            labels = {key: cpu[key].numpy() for key in _SCORE_KEYS}
-            ptype = out["field_type"].argmax(-1).cpu().numpy()
-            grouping, plen = out["grouping"].float().cpu().numpy(), out["length"].float().cpu().numpy()
-            cluster = clusters_from_embeddings(out["instr_embed"].float().cpu().numpy(), out["instr_batch"].cpu(),
-                                               out["instr_start"].cpu(), cpu["instr_row"].shape)
-            for acc, th in zip(accs, THRESHOLDS):
-                acc.add(labels, ptype, decode_fields(grouping, labels["instr_row"], th), plen, cluster)
+            job = ({key: cpu[key].numpy() for key in _SCORE_KEYS}, out["field_type"].argmax(-1).cpu().numpy(),
+                   out["grouping"].float().cpu().numpy(), out["length"].float().cpu().numpy(),
+                   out["instr_embed"].float().cpu().numpy(), out["instr_batch"].cpu().numpy(),
+                   out["instr_start"].cpu().numpy())
+            if pool is None:
+                merge(_score(*job))
+                continue
+            pending.append(pool.submit(_score, *job))
+            while len(pending) > 2 * pool._max_workers:   # bound the queued batches' memory
+                merge(pending.pop(0).result())
+
+
+def _report(accs: list, sums: dict) -> tuple[dict, str]:
     results = [acc.result() for acc in accs]
     losses = {key: {t: s[t] / s["n"] for t in TERMS} for key, s in sorted(sums.items(), key=lambda i: i[0] != "all")}
     summary = {"all": results[0]["all"], **{k: v for k, v in results[0].items() if k != "all"}}
