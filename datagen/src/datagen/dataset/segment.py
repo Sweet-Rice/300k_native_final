@@ -49,11 +49,12 @@ BASE_BYTES = int(4.5 * GIB)       # parent: corpus index, plan (4M tasks at 40 p
 PER_WINDOW_BYTES = 600            # parent: fresh-state row, seed and language_id per window
 PER_DISJOINT_BYTES = 24           # parent: per seed and per language_id of a --disjoint-encodings-from dataset
 #                                   (int64 arrays, see fresh.SortedInts; was ~250 as Python sets)
-PER_WORKER_BYTES = int(0.8 * GIB)  # each worker's private memory (measured 0.55 GB early in the 13.2M build)
+PER_WORKER_BYTES = int(1.4 * GIB)  # each worker's private memory (measured ~1.3 GB average over a long build)
 MAX_SEGMENTS = 64
 
 # Options the parent sets itself for each segment (removed from the forwarded command line).
-_OWN = ("--out", "--target-windows", "--fresh-seed-base", "--seed-base", "--rng-seed", "--no-segment")
+_OWN = ("--out", "--target-windows", "--fresh-seed-base", "--seed-base", "--rng-seed", "--no-segment", "--jobs")
+MIN_JOBS = 4   # below this, a piece over the limit is split instead of losing more workers
 
 
 def disjoint_encodings(dirs: Sequence[Path]) -> int:
@@ -130,7 +131,13 @@ def run_segments(args: argparse.Namespace, argv: Sequence[str], k: int, peak: in
     out = args.out
     name = out.resolve().name
     sizes = segment_sizes(args.target_windows, k)
+    listing = out / "segments.json"
+    if listing.is_file():   # resume with the sizes of the earlier run (after its splits), not a new plan
+        old = json.loads(listing.read_text(encoding="utf-8"))
+        if old.get("target_windows") == args.target_windows:
+            sizes, k = list(old["windows"]), len(old["windows"])
     single = k == 1
+    jobs = args.jobs
     forwarded = _strip_own(argv)
     if single:
         log(f"memory: estimated peak {peak / GIB:.1f} GB <= --memory-limit-gb {args.memory_limit_gb}: one build "
@@ -158,12 +165,23 @@ def run_segments(args: argparse.Namespace, argv: Sequence[str], k: int, peak: in
             child = forwarded + [
                 "--out", str(seg_dir), "--target-windows", str(sizes[i]),
                 "--seed-base", str(args.fresh_seed_base + args.fresh_seed_retries * before),
-                "--rng-seed", str(args.rng_seed + i), "--no-segment"]
+                "--rng-seed", str(args.rng_seed + i), "--no-segment", "--jobs", str(jobs)]
             if not single:
                 for prev in names[:i]:
                     child += ["--disjoint-encodings-from", str(out / prev)]
             log(f"{label}: {sizes[i]} windows")
             rc = subprocess.call([sys.executable, sys.argv[0], *child])
+            if rc == EXIT_MEMORY and jobs > MIN_JOBS:
+                # Workers' memory does not shrink with a smaller piece (measured: 12 workers stayed at
+                # 15-16 GB from 6.6M down to 0.4M windows), so first rebuild it with fewer workers.
+                jobs = max(MIN_JOBS, jobs * 2 // 3)
+                log(f"{label}: went over the memory limit at run time; rebuilding it with --jobs {jobs}")
+                if single:
+                    for p in list(out.iterdir()):
+                        shutil.rmtree(p) if p.is_dir() else p.unlink()
+                else:
+                    _clear(seg_dir)
+                continue
             if rc == EXIT_MEMORY:
                 if len(sizes) >= MAX_SEGMENTS or sizes[i] < 2:
                     log(f"{label}: over the memory limit and cannot split further; lower --jobs or raise the limit")
