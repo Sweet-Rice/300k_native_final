@@ -3,9 +3,8 @@ monitor windows."""
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Sequence
 
 import numpy as np
 import torch
@@ -24,24 +23,11 @@ def resolve_data_dir(path) -> Path:
     return Path(path)
 
 
-def read_meta(directory) -> dict[str, Any]:
+def read_meta(directory) -> dict:
     meta = json.loads((Path(directory) / "dataset.json").read_text())
     if meta.get("format") != DATASET_FORMAT:
         raise ValueError(f"{directory}: format {meta.get('format')!r}, expected {DATASET_FORMAT!r}")
     return meta
-
-
-def record_format(meta: dict[str, Any], keys: Sequence[str]) -> dict[str, Any]:
-    missing = [k for k in keys if k not in meta["record_format"]]
-    if missing:
-        raise ValueError(f"unknown record arrays {missing}")
-    return {k: meta["record_format"][k] for k in keys}
-
-
-def split_shards(root: Path, meta: dict[str, Any], split: str) -> list[str]:
-    if split not in meta["shards"]:
-        raise ValueError(f"split {split!r} not in {root}/dataset.json")
-    return meta["shards"][split]
 
 
 def expand_segments(dirs: list[Path]) -> list[Path]:
@@ -60,25 +46,14 @@ def expand_segments(dirs: list[Path]) -> list[Path]:
     return out
 
 
-@dataclass
 class WindowSet:
-    """Records of some windows of a split; ``source`` = their indices in the split."""
-    split: str
-    arrays: dict[str, np.ndarray]
-    source: np.ndarray
+    """Records of some windows of a split."""
+
+    def __init__(self, arrays: dict[str, np.ndarray]):
+        self.arrays, self.level = arrays, arrays["level"]
 
     def __len__(self) -> int:
-        return len(self.source)
-
-    @property
-    def level(self) -> np.ndarray:
-        return self.arrays["level"]
-
-    def level_counts(self) -> list[int]:
-        return np.bincount(self.level.astype(np.int64), minlength=LEVELS).tolist()
-
-    def subset(self, ix) -> WindowSet:
-        return WindowSet(self.split, {k: v[ix] for k, v in self.arrays.items()}, self.source[ix])
+        return len(self.level)
 
     def batch(self, ix) -> dict[str, torch.Tensor]:
         return to_torch(batch_arrays({k: v[np.asarray(ix)] for k, v in self.arrays.items()}))
@@ -89,12 +64,12 @@ def load_split(directory, split: str, keys: Sequence[str], indices=None) -> Wind
     root = resolve_data_dir(directory)
     meta = read_meta(root)
     keys = list(dict.fromkeys(["level", *keys]))
-    fmt = record_format(meta, keys)
     total = int(meta["counts"][split]["windows"])
     ix = np.arange(total) if indices is None else np.unique(np.asarray(indices, dtype=np.int64))
-    arrays = {k: np.empty((len(ix), *f["shape"]), dtype=f["dtype"]) for k, f in fmt.items()}
+    arrays = {k: np.empty((len(ix), *f["shape"]), dtype=f["dtype"])
+              for k, f in ((k, meta["record_format"][k]) for k in keys)}
     first = filled = 0
-    for name in split_shards(root, meta, split):
+    for name in meta["shards"][split]:
         if filled == len(ix):
             break
         with np.load(root / split / name, allow_pickle=False) as z:
@@ -106,7 +81,7 @@ def load_split(directory, split: str, keys: Sequence[str], indices=None) -> Wind
         first += n
     if filled != len(ix) or (indices is None and first != total):
         raise ValueError(f"{root}/{split}: shards do not hold the {total} windows dataset.json counts")
-    return WindowSet(split, arrays, ix)
+    return WindowSet(arrays)
 
 
 def monitor_windows(directory, split: str, keys: Sequence[str], per_level: int = MONITOR_PER_LEVEL) -> dict[int, WindowSet]:
@@ -122,8 +97,8 @@ def monitor_windows(directory, split: str, keys: Sequence[str], per_level: int =
                     np.random.default_rng([0, k]).choice(pool, size=per_level, replace=False))
         if not chosen:
             return {}
-        whole = load_split(directory, name, keys, np.concatenate(list(chosen.values())))
-        return {k: whole.subset(np.flatnonzero(whole.level == k)) for k in chosen}
+        whole = load_split(directory, name, keys, np.concatenate(list(chosen.values()))).arrays
+        return {k: WindowSet({a: v[whole["level"] == k] for a, v in whole.items()}) for k in chosen}
 
     out = pick(split, range(LEVELS))
     missing = [k for k in range(LEVELS) if k not in out]
@@ -151,8 +126,7 @@ def union_monitor_windows(paths: Sequence[Path], split: str, keys: Sequence[str]
         for k, ws in (monitor_windows(p, split, keys, int(n)) if n > 0 else {}).items():
             old = out.get(k)
             out[k] = ws if old is None else WindowSet(
-                old.split, {a: np.concatenate([old.arrays[a], ws.arrays[a]]) for a in old.arrays},
-                np.concatenate([old.source, ws.source]))
+                {a: np.concatenate([old.arrays[a], ws.arrays[a]]) for a in old.arrays})
     return dict(sorted(out.items()))
 
 

@@ -32,8 +32,6 @@ def _zero(*tensors: torch.Tensor) -> torch.Tensor:
     return sum(t.float().sum() * 0.0 for t in tensors)
 
 
-# ---------------------------------------------------------------------------------- Stage A
-
 def _sample_spans(batch, rows, cols, k, generator, device):
     """k candidate spans per window: half are 2 full rows, half a 1-4 patch run in one row."""
     u = torch.rand(batch, k, 4, generator=generator, device=device)
@@ -92,8 +90,6 @@ def stage_a_loss(logits, patch_value, mask) -> dict[str, torch.Tensor]:
         return {"loss": F.cross_entropy(sel, tgt), "acc": (sel.detach().argmax(-1) == tgt).float().mean()}
 
 
-# ---------------------------------------------------------------------------------- Stage B
-
 def instruction_cut(instr_row: torch.Tensor, cut: torch.Tensor) -> torch.Tensor:
     """B x R bool, True at the start row of every instruction with any row cut."""
     src = (cut & (instr_row >= 0)).long()
@@ -108,22 +104,6 @@ def supcon_instr_row(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     icut = instruction_cut(instr_row, batch["cut"])
     row_cut = torch.gather(icut, 1, instr_row.clamp_min(0)) & (instr_row >= 0)
     return torch.where(row_cut, torch.full_like(instr_row, -1), instr_row)
-
-
-def type_loss(logits: torch.Tensor, field_type: torch.Tensor) -> torch.Tensor:
-    with _fp32(logits.device):
-        logits = logits.float()
-        if field_type.numel() == 0:
-            return _zero(logits)
-        return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), field_type.reshape(-1))
-
-
-def start_loss(logits: torch.Tensor, start: torch.Tensor) -> torch.Tensor:
-    with _fp32(logits.device):
-        logits = logits.float()
-        if start.numel() == 0:
-            return _zero(logits)
-        return F.binary_cross_entropy_with_logits(logits, start.float())
 
 
 def length_loss(logits, start, length, instr_row, cut) -> torch.Tensor:
@@ -216,11 +196,14 @@ def supcon_loss(z, instr_batch, instr_start, instr_class, instr_row, cut) -> tor
 
 def stage_b_losses(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """type, group, start, len, supcon and total = sum + SUPCON_WEIGHT * supcon."""
-    instr_row, cut = batch["instr_row"], batch["cut"]
+    instr_row, cut, ft = batch["instr_row"], batch["cut"], out["field_type"]
+    with _fp32(ft.device):
+        type_ = F.cross_entropy(ft.float().reshape(-1, ft.shape[-1]), batch["field_type"].reshape(-1))
+        start = F.binary_cross_entropy_with_logits(out["start"].float(), batch["start"].float())
     terms = {
-        "type": type_loss(out["field_type"], batch["field_type"]),
+        "type": type_,
         "group": group_loss(out["grouping"], batch["field_id"], instr_row, cut),
-        "start": start_loss(out["start"], batch["start"]),
+        "start": start,
         "len": length_loss(out["length"], batch["start"], batch["length"], instr_row, cut),
         "supcon": supcon_loss(out["instr_embed"], out["instr_batch"], out["instr_start"],
                               batch["instr_class"], instr_row, cut),

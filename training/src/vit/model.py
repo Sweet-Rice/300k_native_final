@@ -28,14 +28,6 @@ class ViTConfig:
     instr_width: int = 128
     masked_patch_head: bool = True    # Stage A only
 
-    @property
-    def tokens(self) -> int:
-        return self.rows * self.cols
-
-    @property
-    def patch_values(self) -> int:
-        return 1 << self.patch_bits
-
 
 class PatchEmbed(nn.Module):
     """W b + beta per patch, the mask token for hidden patches, plus row and column tables."""
@@ -88,7 +80,7 @@ class ViTEncoder(nn.Module):
         self.start_length_head = _mlp(d, d, 1 + cfg.lengths)
         self.instr_head = _mlp(d, d, cfg.instr_width)
         self.masked_patch_head = (
-            nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.LayerNorm(d), nn.Linear(d, cfg.patch_values))
+            nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.LayerNorm(d), nn.Linear(d, 1 << cfg.patch_bits))
             if cfg.masked_patch_head else None)
         self.reset_parameters()
 
@@ -132,21 +124,6 @@ class ViTEncoder(nn.Module):
         c = self.cfg
         return hidden.view(hidden.shape[0], c.rows, c.cols, c.d).mean(dim=2)
 
-    def field_type(self, hidden: torch.Tensor) -> torch.Tensor:
-        c = self.cfg
-        return self.field_type_head(hidden).view(hidden.shape[0], c.rows, c.cols, c.patch_bits, c.field_types)
-
-    def grouping(self, hidden: torch.Tensor) -> torch.Tensor:
-        c = self.cfg
-        return self.grouping_head(hidden).view(hidden.shape[0], c.rows, c.cols, c.patch_bits, c.group_width)
-
-    def start_length(self, hidden: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        out = self.start_length_head(self.row_vectors(hidden))
-        return out[..., 0], out[..., 1:]
-
-    def masked_patch(self, hidden: torch.Tensor) -> torch.Tensor:
-        return self.masked_patch_head(hidden)
-
     def instr_embed(self, hidden: torch.Tensor, instr_row: torch.Tensor):
         """Mean of each instruction's row vectors, MLP, L2-normalised. Returns (N x width,
         window N, start row N) sorted by (window, start row)."""
@@ -165,17 +142,18 @@ class ViTEncoder(nn.Module):
 
     def forward(self, bits: torch.Tensor, mask: torch.Tensor | None = None, heads=(),
                 instr_row: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
-        assert set(heads) <= set(STAGE_A_HEADS + STAGE_B_HEADS), heads
-        hidden = self.encode(bits, mask)
+        c, hidden = self.cfg, self.encode(bits, mask)
+        grid = (hidden.shape[0], c.rows, c.cols, c.patch_bits)
         out = {"hidden": hidden}
         if "field_type" in heads:
-            out["field_type"] = self.field_type(hidden)
+            out["field_type"] = self.field_type_head(hidden).view(*grid, c.field_types)
         if "grouping" in heads:
-            out["grouping"] = self.grouping(hidden)
+            out["grouping"] = self.grouping_head(hidden).view(*grid, c.group_width)
         if "start_length" in heads:
-            out["start"], out["length"] = self.start_length(hidden)
+            sl = self.start_length_head(self.row_vectors(hidden))
+            out["start"], out["length"] = sl[..., 0], sl[..., 1:]
         if "instr_embed" in heads:
             out["instr_embed"], out["instr_batch"], out["instr_start"] = self.instr_embed(hidden, instr_row)
         if "masked_patch" in heads:
-            out["masked_patch"] = self.masked_patch(hidden)
+            out["masked_patch"] = self.masked_patch_head(hidden)
         return out

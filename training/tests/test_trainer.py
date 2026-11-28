@@ -61,7 +61,7 @@ def run(tiny, out, *extra):
     return main(["--stage", "B", "--data", str(tiny), "--out", str(out), "--steps", "4", "--warmup", "1",
                  "--lr", "1e-3", "--muon-lr", "0.02", "--device", "cpu", "--batch", "2", "--threads", "2",
                  "--ckpt-every", "2", "--eval-every", "4", "--log-every", "1", "--keep", "5",
-                 "--cache-root", str(out.parent / "cache"), "--eval-workers", "0", "--no-eval-at-start",
+                 "--cache-root", str(out.parent / "cache"), "--no-eval-at-start",
                  "--schedule", "wsd", "--shares", "0:0,50,50,0,0;2:0,10,10,35,35", *extra])
 
 
@@ -80,13 +80,13 @@ def test_stage_b2_weights_evaluate(tiny):
     load_model(need(MAIN / "runs/stage-b2/model.pt"))
     model, blob = load_model(need(MAIN / "runs/stage-b2/best.pt"))
     sets = monitor_windows(tiny, "seen", STAGE_B_KEYS, per_level=2)
-    rec, line = evaluate_stage_b(model, sets, torch.device("cpu"), 4, 0)
+    rec, line = evaluate_stage_b(model, sets, torch.device("cpu"), 4)
     assert "exact-format" in line and 0 <= rec["summary"]["all"]["exact_format"] <= 1
 
 
 def test_stage_a_run_writes_encoder(tiny, tmp_path):
     out = tmp_path / "a"
-    assert main(["--stage", "A", "--data", str(tiny), "--out", str(out), "--steps", "2", "--lr", "1e-3",
+    assert main(["--stage", "A", "--data", str(tiny), "--out", str(out), "--steps", "2", "--warmup", "1", "--lr", "1e-3",
                  "--muon-lr", "0.02", "--device", "cpu", "--batch", "4", "--threads", "2",
                  "--eval-every", "2", "--ckpt-every", "2", "--no-eval-at-start", "--shares", "0,20,20,25,25"]) == 0
     model = ViTEncoder(ViTConfig(masked_patch_head=False))

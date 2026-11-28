@@ -46,8 +46,8 @@ def _rss_gib() -> dict[str, float]:
     return {"rss": int(kb["VmRSS:"]) / 2**20, "rss_peak": int(kb["VmHWM:"]) / 2**20}
 
 
-def _per_level(counts) -> str:
-    return ", ".join(f"L{k} {n:,}" for k, n in enumerate(counts))
+def _per_level(levels) -> str:
+    return ", ".join(f"L{k} {n:,}" for k, n in enumerate(np.bincount(levels.astype(np.int64), minlength=5)))
 
 
 @dataclasses.dataclass
@@ -83,29 +83,23 @@ def train_step(model, opts: list, batch: dict, factor: float, obj: Objective) ->
     return res
 
 
-class Stopper:
+def catch_stop(stop: list) -> None:
     """SIGINT/SIGTERM: finish the step, checkpoint, exit 3. A second signal exits at once."""
-
-    def __init__(self) -> None:
-        self.requested: str | None = None
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(sig, self.handle)
-
-    def handle(self, signum: int, frame: Any) -> None:
-        self.requested = signal.Signals(signum).name
-        print(f"\n{self.requested} received: finishing this step, then writing a checkpoint", flush=True)
+    def handle(signum: int, frame: Any) -> None:
+        stop.append(signal.Signals(signum).name)
+        print(f"\n{stop[0]} received: finishing this step, then writing a checkpoint", flush=True)
         signal.signal(signum, signal.SIG_DFL)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, handle)
 
 
 class Interval:
     """Device-side sums over the steps since the last log line."""
 
     def __init__(self, keys, loss_key: str, device: torch.device) -> None:
-        zero = torch.zeros((), device=device)
-        self.sums = {k: zero.clone() for k in keys}
-        self.gmax = zero.clone()
+        self.sums = {k: torch.zeros((), device=device) for k in keys}
+        self.gmax, self.loss_key = torch.zeros((), device=device), loss_key
         self.first_bad = torch.full((), -1, dtype=torch.long, device=device)
-        self.loss_key = loss_key
         self.reset()
 
     def add(self, res: dict, step: int) -> None:
@@ -137,7 +131,7 @@ def load_stage_a(args, ckpt) -> tuple[Any, Callable, dict]:
         return b
     monitor = stage_a_monitor(monitor_windows(args.data, args.monitor_split, ["bytes"]), cols)
     print(f"train: {len(data):,} windows ({data.nbytes / 2**30:.2f} GiB of bytes), per level "
-          + _per_level(train.level_counts()))
+          + _per_level(train.level))
     print(f"monitor: split {args.monitor_split!r}, windows per level "
           f"{ {f'L{k}': len(v[0]) for k, v in monitor.items()} } (fixed masks)", flush=True)
     return train.level, batch, {"seen": monitor}
@@ -161,9 +155,8 @@ def load_stage_b(args, ckpt) -> tuple[Any, Callable, dict]:
         part = open_compact_split(d, "train", args.cache_root / d.resolve().name, workers=8,
                                   progress=lambda m: print(m, flush=True))
         train.add(part)
-        print(f"  {d}: {len(part):,} windows, per level "
-              + _per_level(np.bincount(part.level, minlength=5)) + f" (cache {part.path})")
-    print(f"train: {len(train):,} windows, per level " + _per_level(train.level_counts())
+        print(f"  {d}: {len(part):,} windows, per level {_per_level(part.level)} (cache {part.path})")
+    print(f"train: {len(train):,} windows, per level " + _per_level(train.level)
           + f"; labels memory-mapped ({train.nbytes() / 2**30:.2f} GiB, opened in {time.perf_counter() - t0:.1f} s)")
     monitors = {args.monitor_split: union_monitor_windows(args.datasets, args.monitor_split, STAGE_B_KEYS)}
     for split in args.eval_splits if args.eval_data else ():
@@ -171,8 +164,7 @@ def load_stage_b(args, ckpt) -> tuple[Any, Callable, dict]:
     for name, sets in monitors.items():
         if not sets:
             raise UsageError(f"monitor split {name!r} has no windows")
-        print(f"monitor {name!r}: windows per level { {f'L{k}': len(v) for k, v in sets.items()} }, "
-              f"from { {f'L{k}': v.split for k, v in sets.items()} }", flush=True)
+        print(f"monitor {name!r}: windows per level { {f'L{k}': len(v) for k, v in sets.items()} }", flush=True)
 
     def batch(ix: np.ndarray, step: int) -> dict:
         b = train.batch(ix)
@@ -265,7 +257,7 @@ def run(args: argparse.Namespace) -> int:
         for name, sets in monitors.items():
             t = time.perf_counter()
             if stage_b:
-                rec, line = evaluate_stage_b(model, sets, device, args.batch, args.eval_workers)
+                rec, line = evaluate_stage_b(model, sets, device, args.batch)
                 score = rec["summary"]["all"]["exact_format"]
                 better = score is not None and score > best
             else:
@@ -291,7 +283,8 @@ def run(args: argparse.Namespace) -> int:
     load = lambda s: make_batch(sampler.indices(s), s)  # noqa: E731
     status = EXIT_OK
     try:
-        stopper = Stopper()
+        stop: list[str] = []
+        catch_stop(stop)
         if step == 0 and args.eval_at_start:
             evaluate()
         stats = Interval((*obj.terms, "grad_norm"), obj.key, device)
@@ -306,7 +299,7 @@ def run(args: argparse.Namespace) -> int:
             res = train_step(model, opts, batch, factor, obj)
             step += 1
             stats.add(res, step)
-            last = step == args.steps or bool(stopper.requested)
+            last = step == args.steps or bool(stop)
             due_log = step % args.log_every == 0 or last
             due_eval = step % args.eval_every == 0 or step == args.steps
             due_ckpt = step % args.ckpt_every == 0 or last
@@ -342,9 +335,9 @@ def run(args: argparse.Namespace) -> int:
                 record({"event": "checkpoint", "step": step, "path": str(path), "removed": [p.name for p in removed]})
                 print(f"checkpoint {path}", flush=True)
             stats.paused += time.perf_counter() - t_pause
-            if stopper.requested:
-                record({"event": "stop", "step": step, "reason": stopper.requested})
-                print(f"stopped by {stopper.requested} at step {step}; resume with --resume auto --out {args.out}", flush=True)
+            if stop:
+                record({"event": "stop", "step": step, "reason": stop[0]})
+                print(f"stopped by {stop[0]} at step {step}; resume with --resume auto --out {args.out}", flush=True)
                 status = EXIT_STOPPED
                 break
     finally:
@@ -352,16 +345,13 @@ def run(args: argparse.Namespace) -> int:
         log_file.close()
     if status:
         return status
-    if stage_b:
-        final = args.out / "model.pt"
-        ck.save_atomic({"format": ck.MODEL_FORMAT, "stage": "B", "step": step, "config": config,
-                        "state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
-                        "init": init, "best_exact_format": best, "best_step": best_step, "best_set": best_set}, final)
-    else:
-        final = args.out / "encoder.pt"
-        ck.save_atomic({"format": ck.ENCODER_FORMAT, "stage": "A", "step": step,
-                        "config": dict(config, masked_patch_head=False), "state": ck.encoder_state(model),
-                        "best_monitor_loss": best, "best_step": best_step}, final)
+    final = args.out / ("model.pt" if stage_b else "encoder.pt")
+    ck.save_atomic({"format": ck.MODEL_FORMAT, "stage": "B", "step": step, "config": config,
+                    "state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+                    "init": init, "best_exact_format": best, "best_step": best_step, "best_set": best_set}
+                   if stage_b else
+                   {"format": ck.ENCODER_FORMAT, "stage": "A", "step": step, "config": dict(config, masked_patch_head=False),
+                    "state": ck.encoder_state(model), "best_monitor_loss": best, "best_step": best_step}, final)
     print(f"done: {step} steps in {clock(elapsed())}; final checkpoint {ck.checkpoint_path(args.out, step)}, "
           f"weights {final}, best {best:.4f} at step {best_step} ({args.out / 'best.pt'})", flush=True)
     return EXIT_OK

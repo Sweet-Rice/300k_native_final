@@ -10,7 +10,7 @@ ViT encoder training for the scrambled-ISA field decoder.
   `native/metrics_native.cpp` is the C++ eval scorer (`vit._native_metrics`).
 - Package `vit` depends on `datagen` (`../datagen`). Install both with
   `pip install -e ../datagen -e .`, or run from source with `PYTHONPATH=src:../datagen/src`.
-- Build the scorer once: `python setup.py build_ext --inplace`.
+- Build the scorer once: `python setup.py build_ext --inplace` (Stage B eval needs it).
 - Tests: `python -m pytest`.
 
 ## train_encoder.py
@@ -34,7 +34,8 @@ Optimizer: Muon on the encoder blocks' attention and MLP matrices (q, k and v or
 separately), AdamW on everything else. Each parameter group keeps its own peak rate (`--lr` for
 AdamW, `--muon-lr` for Muon) and every step sets `lr = peak * factor(step)`.
 
-Schedule (`--schedule`): linear warmup over `--warmup` steps, then
+Schedule (`--schedule`): linear warmup over `--warmup` steps (default 1000 for Stage A, 500 for
+Stage B), then
 - `wsd`: flat at the peak, half cosine to `--final-ratio` over the last `--decay-frac` of steps
   (or `--decay-steps`);
 - `cosine`: half cosine to `--final-ratio` over the whole run;

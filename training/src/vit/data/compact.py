@@ -13,9 +13,8 @@ from typing import Any, Mapping
 import numpy as np
 import torch
 
-from . import LEVELS
 from .batches import batch_arrays, to_torch
-from .loading import read_meta, record_format, resolve_data_dir, split_shards
+from .loading import read_meta, resolve_data_dir
 
 STAGE_B_KEYS = ("bytes", "chunk_id", "field_type", "field_id", "start", "length", "instr_class", "head_rows")
 COMPACT_FORMAT = "ad-vit-compact/1"
@@ -76,7 +75,7 @@ def _compact_shard(job: tuple[str, str, int, list[str]]) -> None:
 
 
 def _build(root: Path, split: str, names: list[str], cache: Path, want: dict, workers: int, progress) -> None:
-    fmt = record_format(read_meta(root), [*STAGE_B_KEYS, "level"])
+    fmt = {k: read_meta(root)["record_format"][k] for k in (*STAGE_B_KEYS, "level")}
     counts = []
     for name in names:
         with np.load(root / split / name, allow_pickle=False) as z:
@@ -105,7 +104,7 @@ def open_compact_split(directory, split: str, cache: Path, workers: int = 8, pro
     """``split`` memory-mapped from cache/<split>, built there first if missing."""
     root = resolve_data_dir(directory)
     meta = read_meta(root)
-    names = split_shards(root, meta, split)
+    names = meta["shards"][split]
     target = Path(cache) / split
     shards = [[n, (s := (root / split / n).stat()).st_size, s.st_mtime_ns] for n in names]
     want = {"format": COMPACT_FORMAT, "source": str(root.resolve()), "split": split, "shards": shards,
@@ -137,9 +136,6 @@ class MultiSplit:
 
     def __len__(self) -> int:
         return len(self.level)
-
-    def level_counts(self) -> list[int]:
-        return np.bincount(self.level.astype(np.int64), minlength=LEVELS).tolist()
 
     def nbytes(self) -> int:
         return sum(int(v.nbytes) for p in self.parts for v in p.arrays.values())

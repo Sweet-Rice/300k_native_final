@@ -53,34 +53,19 @@ class Muon(torch.optim.Optimizer):
                 p.add_(update, alpha=-lr * math.sqrt(max(1, rows / p.shape[1])))
 
 
-def param_groups(model: nn.Module) -> list[dict]:
-    """AdamW groups: weight decay on matrices, none on 1-D parameters and embedding tables."""
-    tables = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
-    decay, no_decay = [], []
-    for p in model.parameters():
-        if p.requires_grad:
-            (no_decay if p.ndim < 2 or id(p) in tables else decay).append(p)
-    return [{"params": decay, "weight_decay": WEIGHT_DECAY}, {"params": no_decay, "weight_decay": 0.0}]
-
-
-def muon_params(model: nn.Module) -> tuple[list, list]:
-    """(q/k/v in-projections, other attention and MLP matrices) of the encoder layers."""
-    qkv, other = [], []
-    for m in model.modules():
-        if isinstance(m, nn.TransformerEncoderLayer):
-            qkv.append(m.self_attn.in_proj_weight)
-            other += [m.self_attn.out_proj.weight, m.linear1.weight, m.linear2.weight]
-    return [p for p in qkv if p.requires_grad], [p for p in other if p.requires_grad]
-
-
 def make_optimizers(model: nn.Module, lr: float, muon_lr: float, muon_momentum: float,
                     muon_wd: float) -> list[torch.optim.Optimizer]:
-    """[AdamW, Muon]; every group keeps its own peak rate in group["peak"]."""
-    qkv, other = muon_params(model)
-    taken = {id(p) for p in qkv + other}
-    adam_groups = [dict(g, params=[p for p in g["params"] if id(p) not in taken], peak=lr)
-                   for g in param_groups(model)]
-    adamw = torch.optim.AdamW(adam_groups, lr=lr, betas=BETAS, eps=EPS)
+    """[AdamW, Muon]: Muon on the encoder layers' attention and MLP matrices (q/k/v orthogonalised
+    as 3 blocks), AdamW on the rest. Every group keeps its own peak rate in group["peak"]."""
+    layers = [m for m in model.modules() if isinstance(m, nn.TransformerEncoderLayer)]
+    qkv = [m.self_attn.in_proj_weight for m in layers]
+    other = [p for m in layers for p in (m.self_attn.out_proj.weight, m.linear1.weight, m.linear2.weight)]
+    skip = {id(p) for p in qkv + other} | {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+    rest = [p for p in model.parameters() if id(p) not in {id(q) for q in qkv + other}]
+    decay = [p for p in rest if p.ndim >= 2 and id(p) not in skip]
+    no_decay = [p for p in rest if not (p.ndim >= 2 and id(p) not in skip)]
+    adamw = torch.optim.AdamW([{"params": decay, "weight_decay": WEIGHT_DECAY, "peak": lr},
+                               {"params": no_decay, "weight_decay": 0.0, "peak": lr}], lr=lr, betas=BETAS, eps=EPS)
     muon = Muon([{"params": qkv, "blocks": 3, "peak": muon_lr}, {"params": other, "peak": muon_lr}],
                 lr=muon_lr, weight_decay=muon_wd, momentum=muon_momentum)
     return [adamw, muon]

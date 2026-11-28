@@ -1,5 +1,4 @@
-"""Checkpoint files, final weights and the resume rules. Format strings are read by older runs'
-files: do not change them."""
+"""Checkpoint files, final weights and the resume rules. Older runs' files carry these format strings."""
 from __future__ import annotations
 
 import argparse
@@ -34,10 +33,8 @@ def checkpoint_path(out: Path, step: int) -> Path:
 
 
 def list_checkpoints(out: Path) -> list[tuple[int, Path]]:
-    out = Path(out)
-    if not out.is_dir():
-        return []
-    return sorted((int(m.group(1)), out / m.group(0)) for m in map(_CKPT_RE.match, os.listdir(out)) if m)
+    names = os.listdir(out) if Path(out).is_dir() else []
+    return sorted((int(m.group(1)), Path(out) / m.group(0)) for m in map(_CKPT_RE.match, names) if m)
 
 
 def prune_checkpoints(out: Path, keep: int) -> list[Path]:
@@ -85,30 +82,20 @@ def load_model(path: Path) -> tuple[ViTEncoder, dict[str, Any]]:
     return model, blob
 
 
-def resume_source(args: argparse.Namespace) -> Path | None:
-    """The checkpoint to resume from, or None; refuses to overwrite a run."""
-    existing = list_checkpoints(args.out)
-    if args.resume is None:
-        if existing:
-            raise UsageError(f"{args.out} already holds checkpoints (latest {existing[-1][1].name}); "
-                             "pass --resume auto to continue that run, or choose another --out")
-        return None
-    if args.resume == "auto":
-        if not existing:
-            print(f"--resume auto: no checkpoint in {args.out}, starting a fresh run", flush=True)
-            return None
-        return existing[-1][1]
-    if not Path(args.resume).is_file():
-        raise UsageError(f"--resume: {args.resume} not found")
-    return Path(args.resume)
-
-
 def load_resume(args: argparse.Namespace) -> tuple[Path | None, dict[str, Any] | None]:
-    """(path, checkpoint), or (None, None) for a fresh run. Refuses a checkpoint of the other
-    stage or whose settings differ from args."""
-    path = resume_source(args)
-    if path is None:
+    """(path, checkpoint), or (None, None) for a fresh run. Refuses to overwrite a run, and a
+    checkpoint of the other stage or whose settings differ from args."""
+    existing = list_checkpoints(args.out)
+    if args.resume is None and existing:
+        raise UsageError(f"{args.out} already holds checkpoints (latest {existing[-1][1].name}); "
+                         "pass --resume auto to continue that run, or choose another --out")
+    if args.resume == "auto" and not existing:
+        print(f"--resume auto: no checkpoint in {args.out}, starting a fresh run", flush=True)
+    if args.resume is None or (args.resume == "auto" and not existing):
         return None, None
+    path = existing[-1][1] if args.resume == "auto" else Path(args.resume)
+    if not path.is_file():
+        raise UsageError(f"--resume: {path} not found")
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if ckpt.get("format") != CKPT_FORMAT[args.stage]:
         raise UsageError(f"{path}: not a Stage {args.stage} checkpoint")

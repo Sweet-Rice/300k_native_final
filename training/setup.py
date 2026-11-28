@@ -1,11 +1,5 @@
-"""Build hook for the optional C++ metrics core (vit._native_metrics).
-
-Package metadata lives in pyproject.toml. The extension is optional: without a C++17 compiler
-the build prints a warning and vit.metrics runs on its numpy implementation. Build it in
-place with:
-
-    python setup.py build_ext --inplace
-"""
+"""Builds the C++ metrics core (vit._native_metrics) that Stage B eval needs:
+python setup.py build_ext --inplace. Package metadata lives in pyproject.toml."""
 from setuptools import Extension, setup
 
 NATIVE = "src/vit/native"
@@ -18,7 +12,6 @@ setup(
             sources=[f"{NATIVE}/metrics_native.cpp"],
             language="c++",
             extra_compile_args=["-std=c++17", "-O3", "-Wall", "-Wextra"],
-            optional=True,
         )
     ],
 )

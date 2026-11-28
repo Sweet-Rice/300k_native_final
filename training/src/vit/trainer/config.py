@@ -32,7 +32,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--muon-lr", type=float, required=True, help="Muon peak rate")
     p.add_argument("--muon-momentum", type=float, default=0.95)
     p.add_argument("--muon-wd", type=float, default=0.1)
-    p.add_argument("--warmup", type=int, default=0)
+    p.add_argument("--warmup", type=int, help="warmup steps (default: Stage A 1000, Stage B 500)")
     p.add_argument("--schedule", choices=sorted(SCHEDULES), default="cosine")
     p.add_argument("--decay-frac", type=float, default=0.1, help="wsd: share of steps in the final decay")
     p.add_argument("--decay-steps", type=int, help="wsd: decay length in steps (overrides --decay-frac)")
@@ -56,13 +56,14 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--eval-splits", nargs="+", default=["heldout_encodings"])
     p.add_argument("--cache-root", type=Path, default=Path("runs/cache"),
                    help="label caches, one per dataset: DIR/<dataset name>")
-    p.add_argument("--eval-workers", type=int, default=8, help="processes scoring eval batches")
     # Accepted for old scripts; each has one value.
     p.add_argument("--optimizer", choices=("muon",), default="muon")
     p.add_argument("--sampling", choices=("shuffle",), default="shuffle")
     p.add_argument("--attention", choices=("sdpa",), default="sdpa")
     args = p.parse_args(argv)
     args.muon_lr_adjust, args.muon_qkv = "original", "split"
+    if args.warmup is None:
+        args.warmup = 1000 if args.stage == "A" else 500
     args.monitor_split, args.monitor_per_level, args.eval_thresholds = "seen", 2000, [1.0, 1.5]
 
     try:
@@ -81,10 +82,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
             raise UsageError(f"wsd decay must be between 1 and {args.steps - max(args.warmup, 1)} steps")
     else:
         args.decay_steps = None
-    if args.encoder is not None and (args.init_model is not None or not args.encoder.is_file()):
-        raise UsageError("--encoder: file not found, or given together with --init-model")
-    if args.init_model is not None and not args.init_model.is_file():
-        raise UsageError(f"--init-model: {args.init_model} not found")
+    for path in (args.encoder, args.init_model):
+        if path is not None and not path.is_file():
+            raise UsageError(f"{path} not found")
+    if args.encoder is not None and args.init_model is not None:
+        raise UsageError("--encoder and --init-model exclude each other")
     args.device = torch.device(args.device)
     if args.device.type == "cuda" and not torch.cuda.is_available():
         raise UsageError("--device cuda but no GPU is visible to torch")
