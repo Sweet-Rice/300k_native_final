@@ -327,8 +327,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         raise UsageError("--cache and --shards take a single --data dataset (with several, use "
                          "--cache-root; caches go to runs/cache/<dataset name>)")
     try:
-        args.datasets = [resolve_data_dir(Path(n)) for n in names] or [resolve_data_dir(None)]
-        args.datasets = expand_segments(args.datasets)
+        # a folder of segments (segments.json) has no dataset.json itself: expand it first
+        args.datasets = [resolve_data_dir(d) for d in expand_segments([Path(n) for n in names])] \
+            or [resolve_data_dir(None)]
         if len({d.resolve() for d in args.datasets}) != len(args.datasets):
             raise ValueError("--data names a dataset twice")
         args.data = args.datasets[0]
