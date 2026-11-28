@@ -1,10 +1,5 @@
-"""A record of exactly what each start (or resume) of a run used, written into the run folder.
-
-``<out>/provenance/<UTC time>.json``: the command line, the git commit with a list of uncommitted
-files, the sha256 of each dataset's dataset.json, and the Python and torch versions.
-``<out>/provenance/<UTC time>.diff``: ``git diff HEAD`` at that moment, so a run started from
-uncommitted code can be rebuilt (apply the diff to the recorded commit).
-"""
+"""Each start or resume writes <out>/provenance/<UTC>.json (command, git commit, dataset.json
+hashes, versions) and <UTC>.diff (git diff HEAD), so the run can be rebuilt."""
 from __future__ import annotations
 
 import datetime
