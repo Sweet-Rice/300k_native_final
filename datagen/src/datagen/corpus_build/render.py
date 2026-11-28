@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from .common import CUTOFF, ISAS, LDFLAGS, MAX_CARVE_FRACTION, NOLIBC_LDFLAGS, OPTS, REPO
+from .common import CUTOFF, ISAS, LDFLAGS, MAX_CARVE_FRACTION, NOLIBC_LDFLAGS, OPTS, ROOT
 from .manifest import TIERS
 from .profiles import PLAIN_PROFILE, TOOLCHAIN_ROOT, load_profiles
 
@@ -122,7 +122,7 @@ def render_markdown(projects: list[dict], records: dict[str, dict], sha256_name:
                     profiles: list[dict] | None = None) -> str:
     """SOURCES.md text; ``profiles`` defaults to the repo's ``corpus/profiles.toml``."""
     if profiles is None:
-        profiles = load_profiles(REPO / "corpus" / "profiles.toml")["profiles"]
+        profiles = load_profiles(ROOT / "corpus" / "profiles.toml")["profiles"]
     projects = sorted(projects, key=lambda p: TIERS.index(p["tier"]))  # stable: manifest order within a tier
     recs = [records[k] for k in sorted(records)]
     ok_all = [r for r in recs if r["status"] == "ok"]
@@ -164,7 +164,7 @@ def render_markdown(projects: list[dict], records: dict[str, dict], sha256_name:
         "(plus `-nostartfiles` for library projects) and the project's libraries.",
         "",
         f"Images are not committed. `corpus/{sha256_name}` lists the sha256 of every built `.bin`; check a "
-        f"rebuild with `cd corpus/images && sha256sum -c ../{sha256_name}`.",
+        f"rebuild with `cd build_corpus/images && sha256sum -c ../../corpus/{sha256_name}`.",
         "",
         "Per-program sources, defines, include directories, full project notes (`notes`, including per-directory "
         "licence terms) and the evidence for each release date are in `corpus/sources.toml`.",

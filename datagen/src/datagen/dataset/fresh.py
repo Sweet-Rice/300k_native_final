@@ -273,17 +273,48 @@ FRESH_SEED_SCHEME = (
     "twice (not even at two levels). A slot whose seeds are all rejected fails the build.")
 
 
+def lid_key(lid: str) -> int:
+    """A language_id as a signed 64-bit key (blake2b); a key collision can only refuse an encoding."""
+    return int.from_bytes(hashlib.blake2b(lid.encode("utf-8"), digest_size=8).digest(), "little", signed=True)
+
+
+class SortedInts:
+    """A read-only set of int64 values held as one sorted numpy array (8 bytes a value, where a
+    Python set of ints costs about 60): ``x in s`` and ``len(s)``."""
+    __slots__ = ("values",)
+
+    def __init__(self, values: Any) -> None:
+        self.values = np.unique(np.asarray(values, dtype=np.int64))
+
+    def __contains__(self, x: int) -> bool:
+        i = int(np.searchsorted(self.values, x))
+        return i < len(self.values) and int(self.values[i]) == x
+
+    def __len__(self) -> int:
+        return len(self.values)
+
+
+def compact_encoding_sets(sets: dict[str, set]) -> dict[str, np.ndarray]:
+    """``all_seeds`` and ``all_language_ids`` of ``dataset_encoding_sets`` as int64 arrays
+    (language_ids as ``lid_key``), so the sets can be freed."""
+    return {"all_seeds": np.fromiter(sets["all_seeds"], dtype=np.int64, count=len(sets["all_seeds"])),
+            "all_language_ids": np.fromiter((lid_key(x) for x in sets["all_language_ids"]), dtype=np.int64,
+                                            count=len(sets["all_language_ids"]))}
+
+
 def fresh_plan(planned: dict[str, Any], disjoint_sets: list[dict[str, set]],
                params: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     """Fresh-encoding parameters (``params["fresh"]``, read by the workers) and the parent's state."""
     seed_info = planned["splits"]["seeds"]
     heldout = set(seed_info["heldout"]) | {int(s) for s in seed_info.get("listed", [])}
-    disjoint_seeds = set().union(*(s["all_seeds"] for s in disjoint_sets)) - {IDENTITY_SEED}
-    forbidden = set().union(*(s["all_language_ids"] for s in disjoint_sets))
+    empty = np.zeros(0, dtype=np.int64)
+    seeds = np.concatenate([empty] + [s["all_seeds"] for s in disjoint_sets])
+    disjoint_seeds = SortedInts(seeds[seeds != IDENTITY_SEED])
+    forbidden = SortedInts(np.concatenate([empty] + [s["all_language_ids"] for s in disjoint_sets]))
     identity_ids = [e["encoding_id"] for e in planned["encodings"] if e["identity"]]
     params["fresh"] = {"seed_base": args.fresh_seed_base, "retries": args.fresh_seed_retries,
                        "id_base": max(identity_ids) + 1 if identity_ids else 0,
-                       "heldout_seeds": frozenset(heldout), "disjoint_seeds": frozenset(disjoint_seeds),
+                       "heldout_seeds": frozenset(heldout), "disjoint_seeds": disjoint_seeds,
                        # AD_FRESH_WINDOW_ONLY=1: ordinary encodings scramble the window's bytes only
                        "window_only": os.environ.get("AD_FRESH_WINDOW_ONLY") == "1"}
     return {"params": params["fresh"], "forbidden_language_ids": forbidden,
@@ -322,7 +353,7 @@ def record_fresh_result(state: dict[str, Any], task: dict[str, Any], result: dic
         where = f"{enc['dir']}/{img['stem']} fresh seed {seed} (encoding_id {eid})"
         if seed in state["seeds"] or seed in fp["heldout_seeds"] or seed in fp["disjoint_seeds"]:
             raise FreshEncodingError(f"{where}: seed used twice, held out or used by a --disjoint-from dataset")
-        if lid in state["forbidden_language_ids"]:
+        if lid_key(lid) in state["forbidden_language_ids"]:
             raise FreshEncodingError(f"{where}: language_id {lid} is an encoding of a --disjoint-from dataset")
         if lid in state["language_ids"]:
             raise FreshEncodingError(f"{where}: language_id {lid} equals that of encoding_id "

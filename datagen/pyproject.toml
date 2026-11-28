@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 dependencies = ["pyghidra==3.1.0"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pyelftools>=0.33"]
+dev = ["pyelftools>=0.33"]
 corpus = ["numpy"]
 
 [project.scripts]
@@ -20,9 +20,3 @@ sleigh-disasm = "datagen.scrambler.disasm:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.pytest.ini_options]
-# Only our own tests. corpus/_work/src holds extracted upstream archives, some of
-# which ship test_*.py files; those are untrusted and must never be collected.
-testpaths = ["tests"]
-pythonpath = ["src"]

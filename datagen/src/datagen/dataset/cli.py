@@ -1,12 +1,13 @@
 """Command line of the dataset builder (scripts/build_dataset.py): arguments and main().
 
 Exit status: 0 success, 2 bad arguments or inputs, 3 fresh-encoding rule violated,
-4 ``--verify`` errors. 1 is Python's own status for an uncaught exception."""
+4 ``--verify`` errors. 5 measured memory over --memory-limit-gb. 1 is Python's own status for an uncaught exception."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Sequence
@@ -15,10 +16,11 @@ import numpy as np
 
 from .build import build
 from .common import (
-    EXIT_FRESH, EXIT_OK, EXIT_USAGE, EXIT_VERIFY, FRESH_RETRIES, FRESH_SEED_BASE, FreshEncodingError,
-    UsageError, log,
+    EXIT_FRESH, EXIT_MEMORY, EXIT_OK, EXIT_USAGE, EXIT_VERIFY, FRESH_RETRIES, FRESH_SEED_BASE,
+    FreshEncodingError, MemoryLimitExceeded, UsageError, log,
 )
 from .plan import design_level
+from .segment import maybe_segment
 from .verify import verify
 
 DESCRIPTION = "Turn a flat corpus of firmware images into labeled training windows for the ViT encoder."
@@ -86,6 +88,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                    help="recorded in dataset.json: the identity lane may be shared with other datasets")
     p.add_argument("--fresh-seed-base", "--seed-base", dest="fresh_seed_base", type=int, default=FRESH_SEED_BASE,
                    metavar="N", help="first fresh seed; window slot s tries seeds N + s * R .. N + s * R + R - 1")
+    p.add_argument("--memory-limit-gb", type=float, default=20.0, metavar="GB",
+                   help="memory limit: builds estimated above it run as sequential segments OUT/<name>-segNN, "
+                        "and a build whose measured memory goes over it stops (exit 5) and is split again "
+                        "(0 = no limit; see datagen.dataset.segment and datagen.dataset.memory)")
+    p.add_argument("--no-segment", action="store_true", help=argparse.SUPPRESS)  # set for segment children
     p.add_argument("--seed-retries", dest="fresh_seed_retries", type=int, default=FRESH_RETRIES, metavar="R",
                    help="seeds per window slot (recorded in dataset.json)")
     args = p.parse_args(argv)
@@ -149,7 +156,11 @@ def _weights(spec: str | None, flag: str, allow_all_zero: bool = False) -> dict[
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
+        argv = list(sys.argv[1:] if argv is None else argv)
         args = parse_args(argv)
+        segmented = maybe_segment(args, argv)
+        if segmented is not None:
+            return segmented
         if not args.verify_only:
             build(args)
         elif not (args.out / "dataset.json").is_file():
@@ -160,6 +171,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FreshEncodingError as exc:
         log(f"error: fresh encodings: {exc}")
         return EXIT_FRESH
+    except MemoryLimitExceeded as exc:
+        log(f"error: memory: {exc}; the output in {args.out} is incomplete")
+        return EXIT_MEMORY
     if args.verify or args.verify_only:
         started = time.monotonic()
         errors = verify(args.out, args.corpus, args.jobs)

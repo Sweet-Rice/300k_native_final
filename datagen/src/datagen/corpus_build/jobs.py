@@ -20,8 +20,8 @@ def plan_jobs(projects, selected, isas, opts, profiles, args, toolchain) -> list
     for p in projects:
         if selected and p["name"] not in selected:
             continue
-        archive = fetch(p, args.work)
-        root = extract(p, archive, args.work)
+        archive = fetch(p, args.sources)
+        root = extract(p, archive, args.sources)
         common = expand(root, p.get("common_sources", []))
         nolibc = expand(root, p["nolibc"]["sources"]) if "nolibc" in p else None
         for prog in p["program"]:

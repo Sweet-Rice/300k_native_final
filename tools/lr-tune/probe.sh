@@ -1,7 +1,7 @@
 #!/bin/bash
 # One learning-rate probe: a short run of STEPS steps at Muon peak MUON_LR, AdamW peak scaled
 # with it (Stage A x 0.025, the old 5e-4 / 0.02; Stage B x 0.06, the old 3e-4 / 0.005). Seed 1,
-# evaluated at the last step. Output: $OUT/NAME (default OUT: <repo>/lr-tune-stage-a|b).
+# evaluated at the last step. Output: $OUT/NAME (default OUT: <repo>/runs/lr-tune-stage-a|b).
 #   Stage A: fresh weights on $AD_DATA/stage-a-fresh, monitor loss on 'seen'.
 #   Stage B: from <repo>/runs/stage-a/encoder.pt on the four Stage B datasets, fixed shares
 #            10/10/10/35/35, eval on $AD_DATA/eval heldout_encodings + heldout_both.
@@ -18,7 +18,7 @@ case $STAGE in
                  --shares 10,10,10,35,35 --no-eval-at-start) ;;
   *) echo "stage must be A or B" >&2; exit 2 ;;
 esac
-OUT=${OUT:-$AD_REPO/lr-tune-stage-${STAGE,,}}
+OUT=${OUT:-$AD_REPO/runs/lr-tune-stage-${STAGE,,}}
 ADAMW=$(python3 -c "print(f'{$MUON * $RATIO:.6g}')")
 cd "$AD_REPO/training" || exit 1
 export TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1

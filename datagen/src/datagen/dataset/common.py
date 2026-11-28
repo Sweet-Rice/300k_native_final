@@ -9,6 +9,7 @@ EXIT_OK = 0
 EXIT_USAGE = 2    # bad arguments or inputs
 EXIT_FRESH = 3    # a fresh-encoding rule was violated
 EXIT_VERIFY = 4   # --verify found errors
+EXIT_MEMORY = 5   # measured memory went over --memory-limit-gb; the build stopped (output incomplete)
 
 DATASET_FORMAT = "ad-training-windows/1"
 INDEX_FORMAT = "ad-corpus-scrambled/1"
@@ -22,6 +23,10 @@ class UsageError(Exception):
 
 class FreshEncodingError(Exception):
     """A fresh-encoding uniqueness rule was violated or a slot found no usable seed (exit code 3)."""
+
+
+class MemoryLimitExceeded(Exception):
+    """The build's measured memory went over --memory-limit-gb (exit code 5)."""
 
 
 FRESH_SEED_BASE = 1_000_000

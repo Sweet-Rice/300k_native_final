@@ -3,6 +3,7 @@ descriptions printed in the startup header."""
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
@@ -100,6 +101,23 @@ def _normalized_shares(text: str) -> tuple[float, ...]:
     total = sum(values)
     return tuple(v / total for v in values)
 
+
+
+def expand_segments(dirs: list[Path]) -> list[Path]:
+    """A dataset built in segments (``segments.json``, see datagen.dataset.segment) stands for
+    its segment datasets, in order."""
+    out: list[Path] = []
+    for d in dirs:
+        listing = Path(d) / "segments.json"
+        if listing.is_file():
+            names = json.loads(listing.read_text(encoding="utf-8"))["segments"]
+            missing = [n for n in names if not (Path(d) / n / "dataset.json").is_file()]
+            if missing:
+                raise ValueError(f"dataset {d}: segments not built yet: {missing}")
+            out.extend(Path(d) / n for n in names)
+        else:
+            out.append(d)
+    return out
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -310,6 +328,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                          "--cache-root; caches go to runs/cache/<dataset name>)")
     try:
         args.datasets = [resolve_data_dir(Path(n)) for n in names] or [resolve_data_dir(None)]
+        args.datasets = expand_segments(args.datasets)
         if len({d.resolve() for d in args.datasets}) != len(args.datasets):
             raise ValueError("--data names a dataset twice")
         args.data = args.datasets[0]

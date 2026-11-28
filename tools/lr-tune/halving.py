@@ -8,7 +8,7 @@ lower rate (short probes favour higher rates than the long run wants). What "bes
   Stage A: lowest masked-patch loss on 'seen' (fixed masks), both rounds.
   Stage B: round 1 lowest loss on 'heldout_both' (continuous, less noisy in short runs),
            round 2 highest exact-format rate on 'heldout_both'.
-Probes write <OUT>/<name>.out (OUT: env, default <repo>/lr-tune-stage-a|b); finished probes are
+Probes write <OUT>/<name>.out (OUT: env, default <repo>/runs/lr-tune-stage-a|b); finished probes are
 reused. Writes <OUT>/summary.json ("recommended_muon_lr" is what runs/launch_stage_a.sh reads).
 """
 from __future__ import annotations
@@ -82,7 +82,7 @@ def main(argv: list[str]) -> int:
         return 2
     stage, r1, r2, rates = argv[0], int(argv[1]), int(argv[2]), sorted(float(x) for x in argv[3:])
     cfg = STAGES[stage]
-    out_dir = Path(os.environ.get("OUT", REPO / f"lr-tune-stage-{stage.lower()}"))
+    out_dir = Path(os.environ.get("OUT", REPO / "runs" / f"lr-tune-stage-{stage.lower()}"))
     out_dir.mkdir(parents=True, exist_ok=True)
     summary: dict = {"stage": stage, "round1": [], "round2": []}
     for lr in rates:

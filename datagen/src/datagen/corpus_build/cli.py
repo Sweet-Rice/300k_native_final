@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from . import OVERVIEW
-from .common import InputError, ISAS, OPTS, REPO
+from .common import InputError, ISAS, OPTS, ROOT
 from .image import RECORD_KEYS, build_image
 from .jobs import plan_jobs, toolchain_version
 from .manifest import load_manifest
@@ -35,12 +35,15 @@ def main(argv=None) -> int:
 
 def build(argv=None) -> int:
     ap = argparse.ArgumentParser(description=OVERVIEW, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--manifest", type=Path, default=REPO / "corpus/sources.toml")
-    ap.add_argument("--out", type=Path, default=REPO / "corpus/images")
-    ap.add_argument("--work", type=Path, default=REPO / "corpus/_work")
-    ap.add_argument("--sources-md", type=Path, default=REPO / "corpus/SOURCES.md",
+    ap.add_argument("--manifest", type=Path, default=ROOT / "corpus/sources.toml")
+    ap.add_argument("--out", type=Path, default=ROOT / "build_corpus/images")
+    ap.add_argument("--sources", type=Path, default=ROOT / "corpus/_sources",
+                    help="downloaded archives (downloads/) and extracted sources (src/)")
+    ap.add_argument("--work", type=Path, default=ROOT / "build_corpus/_work",
+                    help="build trees (build/) and per-image build records (results/)")
+    ap.add_argument("--sources-md", type=Path, default=ROOT / "corpus/SOURCES.md",
                     help="provenance markdown; images.sha256 is written beside it")
-    ap.add_argument("--profiles-file", type=Path, default=REPO / "corpus/profiles.toml")
+    ap.add_argument("--profiles-file", type=Path, default=ROOT / "corpus/profiles.toml")
     ap.add_argument("--toolchain-prefix", default=None,
                     help="GNU toolchain prefix for linking, objdump and gcc profiles "
                          "(default: [toolchain] prefix in the profiles file)")
@@ -52,7 +55,7 @@ def build(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--render-only", action="store_true", help="only re-render SOURCES.md and images.sha256 from build records")
     args = ap.parse_args(argv)
-    args.out, args.work = args.out.resolve(), args.work.resolve()
+    args.out, args.work, args.sources = args.out.resolve(), args.work.resolve(), args.sources.resolve()
 
     projects = load_manifest(args.manifest)
     loaded = load_profiles(args.profiles_file)

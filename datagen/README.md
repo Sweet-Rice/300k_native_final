@@ -3,15 +3,15 @@
 Builds the corpus images and the training windows.
 
 - `scripts/build_corpus.py`: thin entry point of package `datagen.corpus_build` (modules
-  `manifest`, `profiles`, `fetch`, `image`, `jobs`, `render`, `cli`), which compiles the pinned upstream sources (`corpus/sources.toml`,
-  profiles in `corpus/profiles.toml`) into flat RV32 images plus `<stem>.ranges.json` sidecars.
+  `manifest`, `profiles`, `fetch`, `image`, `jobs`, `render`, `cli`), which compiles the pinned upstream sources (`../corpus/sources.toml`,
+  profiles in `../corpus/profiles.toml`; run it through `../corpus/make_combined.sh`) into flat RV32 images plus `<stem>.ranges.json` sidecars.
   `scripts/export_sidecar.py` is the relocation exporter it runs for the randomized lane.
 - `scripts/build_dataset.py`: thin entry point of package `datagen.dataset`, which plans splits,
   hold-outs and quotas over a flat corpus directory and writes labeled windows, one fresh
   scrambler encoding per scrambled window (modules: `plan`, `budget`, `sampling`, `fresh`,
   `tasks`, `build`, `document`, `verify`, `cli`; overview in its `__init__`). Recipes:
-  `recipes/stage-b-ext100k.sh` (6.6M windows; `--plan-only` for the plan alone) and
-  `recipes/stage-b-300k.sh`. `--verify`/`--verify-only` re-derive every encoding from its seed.
+  `recipes/stage-b-ext100k.sh` (6.6M windows; `--plan-only` for the plan alone),
+  `recipes/stage-b-extra.sh` and `recipes/stage-b-cosine200k.sh`. `--verify`/`--verify-only` re-derive every encoding from its seed.
 - `src/datagen/scrambler/`: Ronald's reference scrambler (do not edit the `.py` files) and our
   C++ accelerator in `native/` (`datagen.scrambler._native`, selected by
   `AD_SCRAMBLER_BACKEND=native`). Every native entry point returns exactly the reference result
@@ -21,4 +21,4 @@ Builds the corpus images and the training windows.
 
 Package `datagen` (project `accelerated-dragon-datagen`): `pip install -e .`, or run from source
 with `PYTHONPATH=src` (the recipes source `../env.sh`, which sets it). Build the extension once:
-`python setup.py build_ext --inplace`. Tests: `python -m pytest` (pyproject puts `src` on the path).
+`python setup.py build_ext --inplace`.

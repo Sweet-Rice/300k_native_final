@@ -8,7 +8,7 @@ corpus/_trial/
 # Checkpoints, run outputs and per-step logs
 *.pt
 runs/*/
-lr-tune-stage-a/*/
+runs/lr-tune-stage-*/*/
 *.jsonl
 # Build artifacts
 *.so
@@ -20,3 +20,7 @@ __pycache__/
 *.log
 *.out
 training/runs/
+# Built outputs of corpus/make_combined.sh and datagen/recipes, and downloaded sources
+build_corpus/
+build_datagen/
+corpus/_sources/

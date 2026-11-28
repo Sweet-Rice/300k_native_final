@@ -13,9 +13,10 @@ from typing import Any
 from datagen.corpus.windows import ShardWriter
 
 from .budget import allocate
+from .memory import MemoryGuard, log_peak
 from .common import SPLITS, UNTIERED, UsageError, log
 from .document import dataset_document
-from .fresh import FRESH_PART, assign_fresh_slots, finish_fresh, fresh_plan, record_fresh_result
+from .fresh import FRESH_PART, assign_fresh_slots, compact_encoding_sets, finish_fresh, fresh_plan, record_fresh_result
 from .plan import CORPUS_LANES, corpus_index, dataset_encoding_sets, plan
 from .tasks import job_windows, pack_jobs, unpack_results, probe_image, run_job
 
@@ -158,6 +159,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         if not path.is_file():
             raise UsageError(f"--disjoint-encodings-from {d}: {path} not found")
         sets = dataset_encoding_sets(Path(d), json.loads(path.read_text(encoding="utf-8")))
+        sets = compact_encoding_sets(sets)  # int64 arrays: a fraction of the sets' memory
         disjoint_sets.append(sets)
         log(f"disjoint encodings from {d}: {len(sets['all_seeds'])} seeds, {len(sets['all_language_ids'])} language_ids")
     for d in args.heldout_superset_of:
@@ -214,6 +216,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         log(f"plan-only: planned in {time.monotonic() - started:.1f}s")
         return {}
     fresh_state = fresh_plan(planned, disjoint_sets, params, args)
+    disjoint_sets.clear()  # fresh_plan holds their union; free the per-dataset arrays
     args.out.mkdir(parents=True, exist_ok=True)
     writers = {s: ShardWriter(args.out / s, args.shard_size, args.window_bytes, args.max_chunks) for s in SPLITS}
     counts = {s: {"windows": 0, "by_level": {f"L{i}": 0 for i in range(5)}} for s in SPLITS}
@@ -244,6 +247,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     jobs = pack_jobs(split_jobs)
     log(f"build: packed {n_tasks} fresh jobs into {len(jobs)} (FRESH_PART={FRESH_PART})")
     results, pool = _imap(run_job, jobs, args.jobs)
+    guard = MemoryGuard(getattr(args, "memory_limit_gb", 0.0))
     build_started = time.monotonic()
     max_rss = 0
     written_so_far = 0
@@ -252,11 +256,13 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             task = job[0]
             first_part = len(job) < 3 or job[2][0] == 0
             written_so_far += len(result["records"])
+            guard.check(pool, f"build at {written_so_far} windows")
             max_rss = max(max_rss, result.pop("max_rss_kib", 0))
             if n % 500 == 0:
                 elapsed = time.monotonic() - build_started
                 log(f"build: {n}/{n_tasks} tasks, {written_so_far} windows, {n / elapsed:.1f} tasks/s, "
-                    f"{written_so_far / elapsed:.1f} windows/s, peak worker RSS {max_rss / 1024:.0f} MiB")
+                    f"{written_so_far / elapsed:.1f} windows/s, peak worker RSS {max_rss / 1024:.0f} MiB; "
+                    f"{guard.summary()}")
             enc, img = task["encoding"], task["image"]
             record_fresh_result(fresh_state, task, result)
             level = f"L{enc['level']}"
@@ -319,6 +325,8 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     log(f"build pass {time.monotonic() - build_started:.1f}s, {total / max(time.monotonic() - build_started, 1e-9):.1f} "
         f"windows/s, peak worker RSS {max_rss / 1024:.0f} MiB")
     log_composition(document, args.window_bytes, time.monotonic() - started)
+    guard.check(None, "end of build", force=True)
+    log_peak(guard)
     return document
 
 
