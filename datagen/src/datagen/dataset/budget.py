@@ -1,5 +1,11 @@
-"""Window quotas: --target-windows split tier -> project -> level -> profile -> task
-(largest remainder, water-filling, project cap)."""
+"""Window quotas: --target-windows split tier -> project -> level -> profile -> task.
+
+Tiers split the target by --tier-weights (largest remainder). In a tier, projects share by
+eligible code bytes, each at most the project cap (water-filling); in a project, levels by
+--level-weights; in a level, profiles by eligible bytes; in a cell, tasks by eligible bytes. No
+task gets more than its capacity: unfilled quota moves to other tasks, cells, then projects; the
+rest is shortfall. Tier weights and the cap are hard, level weights soft (see level_shares).
+quota = share before capacity limits, placed = after."""
 from __future__ import annotations
 
 import argparse
@@ -7,30 +13,6 @@ from fractions import Fraction
 from typing import Any
 
 import numpy as np
-
-NOTES = (
-    "Tier quotas split --target-windows by tier weight (largest remainder, ties to the "
-    "smaller name). In a tier, projects share by eligible code bytes, each at most "
-    "project_cap_windows (water-filling); in a project, levels share by level weight; in "
-    "a level, profiles by profile weight x eligible bytes; in a (level, profile) cell, "
-    "tasks by eligible bytes. No task is asked for more than its capacity (windows "
-    "sample_disjoint realises); unfilled quota moves to other tasks of the cell, then "
-    "cells of the project, then projects of the tier (under the cap); the rest is "
-    "shortfall. Tier weights and the project cap are hard; level weights are soft: a "
-    "level that cannot fill its share (or has no tasks in a project) passes the rest "
-    "to the project's other levels in proportion to their weights, so achieved level "
-    "shares can differ from the requested ones (level_shares). quota = share before "
-    "capacity limits, placed = after. shortfall.by_tier sums to total; by_project and "
-    "by_level are deficits against quota (partly or wholly covered elsewhere in the "
-    "project or tier).")
-LEVEL_SHARE_NOTES = (
-    "Share of the placed train+seen windows per ladder level. requested: the "
-    "normalised --level-weights (or, without them, the level's share of the "
-    "per-project quotas before capacity limits); achieved: placed / total placed; "
-    "deviation = achieved - requested. quota: windows asked of the level before "
-    "capacity limits (a level without tasks in a project is asked nothing there); "
-    "placed: after soft redistribution between the levels of a project.")
-
 
 def _largest_remainder(total: int, weights: dict[Any, Any]) -> dict[Any, int]:
     """Split ``total`` in proportion to ``weights`` (exact); remainders to the largest fractions,
@@ -177,7 +159,7 @@ def _unavailable_warnings(acc, level_w) -> None:
 
 def allocate(units: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, Any]:
     """Quotas of the train-side tasks (``units``: key, tier, project, level, profile, eligible_bytes,
-    capacity) for --target-windows; see NOTES."""
+    capacity) for --target-windows."""
     tree: dict[str, Any] = {}
     for u in sorted(units, key=lambda u: u["key"]):
         tree.setdefault(u["tier"], {}).setdefault(u["project"], {}).setdefault(u["level"], {}) \
@@ -196,10 +178,8 @@ def allocate(units: list[dict[str, Any]], args: argparse.Namespace) -> dict[str,
     _unavailable_warnings(acc, args.level_weight_map)
     return {"task_quota": task_quota, "quotas": quotas, "shortfall": acc["shortfall"], "warnings": acc["warnings"],
             "level_shares": _level_shares(acc["level_quota"], acc["level_placed"], args.level_weight_map),
-            "weights": {"tier": {t: float(tier_w[t]) for t in tiers}, "tier_source": "--tier-weights",
-                        "level": args.level_weight_map, "level_source": "--level-weights",
-                        "profile": {}, "profile_default": 1.0, "project_cap": args.project_cap},
-            "notes": NOTES}
+            "weights": {"tier": {t: float(tier_w[t]) for t in tiers}, "level": args.level_weight_map,
+                        "project_cap": args.project_cap}}
 
 
 def _share_table(quota: dict[str, int], placed: dict[str, int], level_w: dict[str, float]) -> dict[str, Any]:
@@ -210,7 +190,6 @@ def _share_table(quota: dict[str, int], placed: dict[str, int], level_w: dict[st
     for lv in levels:
         requested = round(float(req_w[lv] / req_sum), 6) if req_sum else None
         achieved = round(placed.get(lv, 0) / total, 6) if total else None
-        # deviation from the unrounded values, as before
         dev = (None if requested is None or achieved is None
                else round(placed.get(lv, 0) / total - float(req_w[lv] / req_sum), 6))
         rows[lv] = {"requested": requested, "achieved": achieved, "deviation": dev,
@@ -228,5 +207,4 @@ def _level_shares(level_quota, level_placed, level_w) -> dict[str, Any]:
         for lv, n in level_placed[tier].items():
             overall_p[lv] = overall_p.get(lv, 0) + n
     return {"overall": _share_table(overall_q, overall_p, level_w),
-            "by_tier": {t: _share_table(level_quota[t], level_placed[t], level_w) for t in sorted(level_quota)},
-            "notes": LEVEL_SHARE_NOTES}
+            "by_tier": {t: _share_table(level_quota[t], level_placed[t], level_w) for t in sorted(level_quota)}}

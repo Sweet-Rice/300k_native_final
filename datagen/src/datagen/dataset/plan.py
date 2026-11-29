@@ -1,5 +1,12 @@
-"""Planning: corpus index, hold-outs (seeds, projects, program groups), linkage, dedup and the
-task list of identity + virtual-template lanes."""
+"""Planning: corpus index, hold-outs, linkage, dedup and the task list.
+
+Splits: a held-out seed or group sends windows to the eval set (not built here); other windows
+go to train, or seen with probability seen_frac. Groups are held out when listed or drawn by
+--heldout-programs (with their whole linked component, linked by shared program_related tags)
+or when their project is held out; groups sharing a tag with a held-out project are quarantined
+(no windows). Dedup: a source file found in several projects is kept only in its owner project
+(held out, else purposeful, else first by name); common/nolibc sources only in one group per
+project (the first not held out or quarantined)."""
 from __future__ import annotations
 
 import argparse
@@ -20,32 +27,6 @@ CORPUS_LANES = ((0, False), (1, False), (1, True), (2, False), (2, True), (3, Fa
                 (4, False), (4, True))  # (scrambler level, randomize)
 DEDUP_ROLES = ("common", "nolibc")  # sources linked into every program of a project
 IMAGE_KEYS = ("group", "project", "program", "tier", "lane", "compiler", "profile", "isa", "opt", "randomize_ok")
-
-SPLITS_RULE = (
-    "heldout_both = held-out seed and group; heldout_encodings = held-out seed; "
-    "heldout_programs = held-out group; otherwise train, except a seen_frac share of "
-    "windows drawn per window into seen. A held-out seed is held out at every "
-    "scrambler level and randomize setting. A group is held out when drawn or listed by "
-    "--heldout-programs (with its linked component) or when its project is held out. "
-    "Quarantined groups get no windows.")
-IDENTITY_NOTE = ("Seed null (L0, real RV32IMC) is not an encoding hold-out: its windows go to "
-                 "train/seen, or heldout_programs when the image's group is held out.")
-LINKAGE_RULE = (
-    "groups link through shared program_related tags (program-level tags); a group whose images "
-    "lack that key links through its related tags unless the tag is on every group of a project "
-    "with two or more groups (taken as a project-level tag); --heldout-programs holds out whole "
-    "linked components")
-DEDUP_NOTES = (
-    "Source-image bytes, summed over images (every ISA, opt level and lane) of groups that "
-    "are not quarantined. dedup_cross_project: regions of a source file (sha256) found in "
-    "several projects, excluded outside its owner (a held-out project if any has it, else "
-    "a purposeful one, else the first in sorted order). dedup_common: regions of common/"
-    "nolibc sources outside the one group per project that keeps them (the first group, "
-    "sorted, that is neither held out nor quarantined). eligible_region_bytes: regions "
-    "whose origin is not excluded. A window is skipped when more than ORIGIN_MAX_SHARE of "
-    "its code rows lie in excluded-origin or deduplicated regions; never deduplicated "
-    "across opt levels, ISAs, compilers or profiles of one program.")
-
 
 def _read_image(path: str) -> dict[str, Any]:
     """One corpus image: its sidecar's corpus fields, sha256 and size."""
@@ -86,16 +67,11 @@ def corpus_index(corpus: Path, passes: int, jobs: int) -> dict[str, Any]:
             "encodings": encodings, "nolibc_twins_skipped": len(twins)}
 
 
-def _read_list(spec: str) -> list:
-    """A hold-out FILE: a JSON list or whitespace-separated words."""
+def _read_list(spec: str) -> list[str]:
+    """A hold-out FILE: whitespace-separated words."""
     if not Path(spec).is_file():
         raise UsageError(f"hold-out list {spec} is not a file")
-    text = Path(spec).read_text(encoding="utf-8")
-    try:
-        items = json.loads(text)
-        return items if isinstance(items, list) else text.split()
-    except ValueError:
-        return text.split()
+    return Path(spec).read_text(encoding="utf-8").split()
 
 
 def _from_file(spec: str, universe: list, cast=str) -> tuple[list, dict[str, Any]]:
@@ -212,10 +188,6 @@ def _plan_groups(images: list[dict[str, Any]], args: argparse.Namespace) -> dict
     held_projects, project_info = _held_projects(args, projects, purposeful)
     project_groups = sorted(g for g in groups if t["project"][g] in held_projects)
     reach, candidates = _quarantine(t, groups, held_projects)
-    project_level = set()  # tags on every group of a multi-group project (reported only)
-    for info in projects.values():
-        if len(info["groups"]) >= 2:
-            project_level |= set.intersection(*(t["tags"][g] for g in info["groups"]))
     components = _components(groups, t["links"])
     held_groups, group_info = _held_groups(args, groups, components, set(project_groups) | set(candidates),
                                            t["tiers"])
@@ -230,9 +202,7 @@ def _plan_groups(images: list[dict[str, Any]], args: argparse.Namespace) -> dict
         "groups": {"heldout": held_groups, **group_info,
                    "seen": [g for g in groups if g not in held_all and g not in quarantined],
                    "linked_components": [list(c) for c in components if len(c) > 1],
-                   "link_tags": sorted(set().union(*t["links"].values())),
-                   "project_level_tags": sorted(project_level), "program_related_groups": len(groups),
-                   "fallback_groups": 0, "linkage_rule": LINKAGE_RULE},
+                   "link_tags": sorted(set().union(*t["links"].values()))},
     }
 
 
@@ -287,8 +257,7 @@ def _plan_dedup(images: list[dict[str, Any]], groups: dict[str, Any], args: argp
             "shared_keepers": [{"project": p, "sha256": s, "group": g} for (p, s), g in sorted(keeper.items())],
             "bytes_by_project": dict(sorted(per_project.items())),
             "bytes_total": {k: sum(v[k] for v in per_project.values()) for k in
-                            ("region_bytes", "eligible_region_bytes", "dedup_cross_project", "dedup_common")},
-            "notes": DEDUP_NOTES}
+                            ("region_bytes", "eligible_region_bytes", "dedup_cross_project", "dedup_common")}}
 
 
 def _tasks(index, held_seeds: set, held_groups: set, quarantined) -> tuple[list, int, int]:
@@ -321,9 +290,7 @@ def plan(index: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
         "seeds": {"heldout": held_seeds, "seen": [s for s in seeds if s not in held_seeds], **seed_info},
         "projects": groups["projects"], "groups": groups["groups"],
         "quarantined": [{"group": g, "reasons": quarantined[g]} for g in sorted(quarantined)],
-        "seen_frac": args.seen_frac, "identity_lane": IDENTITY_NOTE, "rule": SPLITS_RULE,
-        "streams": "seeds: default_rng([split_seed, 0]); projects: [split_seed, 1]; groups: [split_seed, 2]",
-        "train_seeds": None, "emit": ["seen", "train"],
+        "seen_frac": args.seen_frac,
     }
     holdout_sets = {"seeds": held_seeds, "projects": groups["projects"]["heldout"],
                     "groups": groups["held_all"], "quarantined_groups": sorted(quarantined)}

@@ -141,34 +141,16 @@ def _check_superset(planned: dict[str, Any], dirs: list[Path]) -> None:
 
 
 def _plan_only_report(planned: dict[str, Any], budget: dict[str, Any], args, started: float) -> None:
-    """Placed windows per level and, per tier, programs, projects, unique eligible bytes (per image
-    the largest over its tasks) and draws per code byte."""
+    """Placed windows per level and per tier."""
     by_level: dict[str, int] = {}
-    img_bytes: dict[int, int] = {}
-    tiers: dict[str, dict[str, Any]] = {}
+    by_tier: dict[str, int] = {}
     for t in planned["tasks"]:
-        img, lv = t["image"], f"L{t['encoding']['level']}"
-        img_bytes[img["image_id"]] = max(img_bytes.get(img["image_id"], 0), int(t["eligible_bytes"]))
-        row = tiers.setdefault(_tier(img), {"placed": 0, "images": set(), "groups": set(), "projects": set(),
-                                            "by_level": {}})
-        row["images"].add(img["image_id"])
-        if t["count"]:
-            by_level[lv] = by_level.get(lv, 0) + t["count"]
-            row["placed"] += t["count"]
-            row["groups"].add(img["group"])
-            row["projects"].add(img["project"])
-            row["by_level"][lv] = row["by_level"].get(lv, 0) + t["count"]
+        _bump(by_level, f"L{t['encoding']['level']}", t["count"])
+        _bump(by_tier, _tier(t["image"]), t["count"])
     log(f"plan-only: target {args.target_windows} placed {budget['quotas']['placed']} "
         f"capacity {budget['capacity']['windows']} shortfall {budget['shortfall']['total']} "
-        f"by level {dict(sorted(by_level.items()))} warnings {budget['warnings'][:3]}")
-    for tier, row in sorted(tiers.items()):
-        ub = sum(img_bytes[i] for i in row["images"])
-        lv = {k: round(100 * v / max(1, row["placed"]), 2) for k, v in sorted(row["by_level"].items())}
-        log(f"plan-only tier {tier}: placed {row['placed']} "
-            f"({100 * row['placed'] / max(1, budget['quotas']['placed']):.2f}%), groups {len(row['groups'])}, "
-            f"projects {len(row['projects'])}, unique eligible bytes {ub}, "
-            f"draws per code byte {row['placed'] * WINDOW_BYTES / max(1, ub):.2f}, levels % {lv}")
-    log(f"plan-only: planned in {time.monotonic() - started:.1f}s")
+        f"by level {dict(sorted(by_level.items()))} by tier {dict(sorted(by_tier.items()))} "
+        f"warnings {budget['warnings'][:3]}; planned in {time.monotonic() - started:.1f}s")
 
 
 def _bump(d: dict, key: str, n: int = 1) -> None:
@@ -310,34 +292,17 @@ def _sorted_tree(tree: Any) -> Any:
     return {k: _sorted_tree(tree[k]) for k in sorted(tree)} if isinstance(tree, dict) else tree
 
 
-def _level_share_lines(shares: dict[str, Any]) -> list[str]:
-    """Requested / achieved level shares in percent, overall then per tier."""
-    columns = [("all", shares["overall"])] + list(shares["by_tier"].items())
-    widths = [max(len(name), 13) for name, _ in columns]
-    pct = lambda v: "-" if v is None else f"{100 * v:.1f}"  # noqa: E731
-    lines = ["level share % (requested / achieved)",
-             f"  {'level':<6}" + "  ".join(f"{name:>{w}}" for (name, _), w in zip(columns, widths))]
-    for lv in sorted({lv for _, t in columns for lv in t["levels"]}):
-        rows = [t["levels"].get(lv, {"requested": None, "achieved": None}) for _, t in columns]
-        lines.append(f"  {lv:<6}" + "  ".join(f"{pct(r['requested']) + ' / ' + pct(r['achieved']):>{w}}"
-                                              for r, w in zip(rows, widths)))
-    return lines
-
-
 def log_composition(document: dict[str, Any], seconds: float) -> None:
-    """Windows, eligible MB and coverage per split, tier and project; budget summary and warnings."""
-    lines = [f"{'split':<18} {'tier':<12} {'project':<22} {'windows':>9} {'elig MB':>9} {'cover':>6}"]
+    """Windows per split, tier and project; budget summary, level shares and warnings."""
+    lines = []
     for split, tiers in document["composition"].items():
         for tier, projects in tiers.items():
             for project, levels in projects.items():
-                windows = sum(c["windows"] for c in levels.values())
-                eligible = sum(c["eligible_bytes"] for c in levels.values())
-                cover = f"{windows * WINDOW_BYTES / eligible:6.3f}" if eligible else "     -"
-                lines.append(f"{split:<18} {tier:<12} {project:<22} {windows:>9} {eligible / 1e6:>9.2f} {cover}")
+                lines.append(f"{split:<6} {tier:<12} {project:<22} {sum(c['windows'] for c in levels.values()):>9}")
     q = document["quotas"]
     lines.append(f"target {q['target_windows']}  placed {q['placed']}  written {q['written']}  "
                  f"capacity {q['capacity']['windows']}  shortfall {document['shortfall']['total']}")
-    lines += _level_share_lines(document["level_shares"])
-    lines += [f"warning: {w}" for w in document["warnings"]]
-    lines.append(f"build time {seconds:.1f}s")
+    for lv, row in document["level_shares"]["overall"]["levels"].items():
+        lines.append(f"level {lv}: requested {row['requested']} achieved {row['achieved']}")
+    lines += [f"warning: {w}" for w in document["warnings"]] + [f"build time {seconds:.1f}s"]
     log("\n".join(lines))

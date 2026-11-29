@@ -1,25 +1,13 @@
-"""Keep a build under --memory-limit-gb: plan segments up front, split again at run time.
+"""Keep a build under --memory-limit-gb.
 
-The parent's peak grows with --target-windows (per-window fresh rows) and with the encodings
-of every --disjoint-encodings-from dataset; each worker adds its own working set.
-``estimate_bytes`` predicts the peak; above the limit the build runs as K segments, one after
-another, each a complete dataset in ``OUT/<name>-segNN`` built by a child process:
-
-- segment k gets about target/K windows and --rng-seed + k;
-- its seeds start after the slots of the segments before it (--seed-base + R x windows before);
-- it lists every earlier segment in --disjoint-encodings-from (language_ids unique overall).
-
-Every build (one piece or a segment) runs as a child with the limit and stops with exit 5 when
-its measured memory goes over (memory.py). The driver then rebuilds that piece with 2/3 of the
-workers (down to MIN_JOBS: workers' memory does not shrink with fewer windows), and after that
-splits it in two (same seed range and place), up to MAX_SEGMENTS. ``OUT/segments.json`` lists the
-segments (the trainer reads them all); running the command again keeps finished segments and
-resumes with the saved sizes.
-
-Constants measured 2026-11-27: ext100k (6.6M windows, 2.4M disjoint encodings) peaked at 6.3 GB
-in the parent; stage-b-cosine200k reached 11 GB in the parent at 6.57M windows with 11.8M
-disjoint encodings and 16 workers, and was OOM-killed on a 30 GB machine.
-"""
+``estimate_bytes`` predicts the parent's peak (per window and per disjoint encoding) plus the
+workers'. Above the limit the build runs as K segments ``OUT/<name>-segNN``, each a complete
+dataset built by a child process with --rng-seed + k, seeds after the earlier segments' slots,
+and the earlier segments in --disjoint-encodings-from. Every child also checks its measured
+memory and exits 5 when over (memory.py); the piece is then rebuilt with 2/3 of the workers (down
+to MIN_JOBS), then split in two. ``OUT/segments.json`` lists the segments for the trainer; a
+rerun keeps finished segments. Constants measured 2026-11-27 (cosine200k: 11 GB parent at 6.57M
+windows and 11.8M disjoint encodings)."""
 from __future__ import annotations
 
 import argparse

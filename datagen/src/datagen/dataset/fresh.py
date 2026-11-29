@@ -1,5 +1,5 @@
 """Worker side of fresh encodings: every scrambled window in its own new encoding (seed from
-its slot, see encodings.SEED_SCHEME), plus the per-image window sampling shared with tasks."""
+its slot, see the encodings module), plus the per-image window sampling shared with tasks."""
 from __future__ import annotations
 
 import hashlib
