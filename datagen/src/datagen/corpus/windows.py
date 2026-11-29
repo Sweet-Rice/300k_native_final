@@ -2,32 +2,10 @@
 
 A window is ``window_bytes`` of one image under one encoding, built from 1..K chunks. Each chunk
 is a contiguous, ``align``-aligned slice of the OUTPUT image whose size is a multiple of
-``align``; ``chunk_id`` names the chunk of every row. Labels are copied from the whole-image
-arrays (``labels.ImageLabels``), so an instruction cut by a chunk edge keeps its true bit
-labels: one that began before the chunk has no start row in it (those leading rows are counted
-in ``head_rows``), one that runs past the chunk end keeps its start row and true length.
-
-Record arrays (one record = one window; ``W`` bytes, ``R = W / 2`` rows, ``K`` max chunks):
-
-==================  ========  ============  =================================================
-name                dtype     shape         meaning
-==================  ========  ============  =================================================
-``bytes``           uint8     [W]           window bytes
-``chunk_id``        uint8     [R]           chunk of each row (0..k-1, nondecreasing)
-``level``           uint8     []            design ladder level 0..4 (L0..L4)
-``field_type``      uint8     [8W]          per bit, flat index 16*row + grid bit
-``field_id``        int16     [8W]          per bit, -1 for not-code
-``start``           uint8     [R]           1 on instruction start rows
-``length``          uint8     [R]           parcels (1..4) on start rows, else 0
-``instr_class``     int32     [R]           spec index on start rows, else -1
-``head_rows``       uint8     [K]           per chunk: leading rows of an earlier instruction
-``offset``          int64     [K]           per chunk: output byte offset, -1 if unused
-``seed``            int32     []            scrambler seed, -1 for identity
-``scrambler_level`` int8      []            scrambler --level, -1 for identity
-``randomize``       bool      []            scrambler --randomize
-``image_id``        int32     []            index into dataset.json ``images``
-``encoding_id``     int32     []            index into dataset.json ``encodings``
-==================  ========  ============  =================================================
+``align``. Labels are copied from the whole-image arrays (``labels.ImageLabels``), so an
+instruction cut by a chunk edge keeps its true bit labels: one that began before the chunk has no
+start row in it (counted in ``head_rows``), one that runs past the chunk end keeps its start row
+and true length. The record arrays are listed in ``RECORD_FIELDS``.
 """
 from __future__ import annotations
 
@@ -40,35 +18,33 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from .labels import CLASS_NAMES, FT_NOT_CODE, ImageLabels, LoadedImage, merge_intervals
+from datagen.scrambler import backend
 
-__all__ = [
-    "Chunk", "RECORD_FIELDS", "ShardWriter", "WindowSampler", "assemble_record", "load_shard",
-    "verify_record", "write_npz",
-]
+from .labels import CLASS_NAMES, FT_NOT_CODE, ImageLabels, LoadedImage, merge_intervals
 
 ORIGIN_MAX_SHARE = 0.5  # a window is skipped when more than this share of its code rows is excluded-origin
 DISJOINT_PATIENCE = 64  # sample_disjoint: consecutive rejected random draws before the fill phase
 
 
 def RECORD_FIELDS(window_bytes: int, max_chunks: int) -> dict[str, tuple[Any, tuple[int, ...]]]:
+    """name -> (dtype, shape) of one record (one window; W bytes, R = W/2 rows, K max chunks)."""
     rows = window_bytes // 2
     return {
-        "bytes": (np.uint8, (window_bytes,)),
-        "chunk_id": (np.uint8, (rows,)),
-        "level": (np.uint8, ()),
-        "field_type": (np.uint8, (window_bytes * 8,)),
-        "field_id": (np.int16, (window_bytes * 8,)),
-        "start": (np.uint8, (rows,)),
-        "length": (np.uint8, (rows,)),
-        "instr_class": (np.int32, (rows,)),
-        "head_rows": (np.uint8, (max_chunks,)),
-        "offset": (np.int64, (max_chunks,)),
-        "seed": (np.int32, ()),
-        "scrambler_level": (np.int8, ()),
-        "randomize": (np.bool_, ()),
-        "image_id": (np.int32, ()),
-        "encoding_id": (np.int32, ()),
+        "bytes": (np.uint8, (window_bytes,)),          # window bytes
+        "chunk_id": (np.uint8, (rows,)),               # chunk of each row (0..k-1, nondecreasing)
+        "level": (np.uint8, ()),                       # design ladder level 0..4
+        "field_type": (np.uint8, (window_bytes * 8,)),  # per bit, flat index 16*row + grid bit
+        "field_id": (np.int16, (window_bytes * 8,)),    # per bit, -1 for not-code
+        "start": (np.uint8, (rows,)),                  # 1 on instruction start rows
+        "length": (np.uint8, (rows,)),                 # parcels (1..4) on start rows, else 0
+        "instr_class": (np.int32, (rows,)),            # spec index on start rows, else -1
+        "head_rows": (np.uint8, (max_chunks,)),        # per chunk: leading rows of an earlier instruction
+        "offset": (np.int64, (max_chunks,)),           # per chunk: output byte offset, -1 if unused
+        "seed": (np.int32, ()),                        # scrambler seed, -1 for identity
+        "scrambler_level": (np.int8, ()),              # scrambler --level, -1 for identity
+        "randomize": (np.bool_, ()),                   # scrambler --randomize
+        "image_id": (np.int32, ()),                    # index into dataset.json images
+        "encoding_id": (np.int32, ()),                 # index into dataset.json encodings
     }
 
 
@@ -90,21 +66,19 @@ def _interval_prefix(n: int, intervals: Iterable[tuple[int, int]]) -> np.ndarray
     return np.concatenate(([0], np.cumsum(covered)))
 
 
+def _prefix(values: np.ndarray) -> np.ndarray:
+    return np.concatenate(([0], np.cumsum(values)))
+
+
 class WindowSampler:
     """Chooses windows of one labeled image subject to exclusion and content filters.
 
-    Args:
-        labels: Whole-image labels in output coordinates (only ``data``, ``rows`` and
-            ``code_rows`` are read, so a ``labels.CodeRows`` will do).
-        excluded: Output byte intervals no chunk may overlap.
-        origin_excluded: Output byte intervals from regions of an excluded origin.
-        window_bytes, align: Window size and chunk alignment (both multiples of 2).
-        min_code_frac: Minimum share of window rows that are code.
-        labeled_excluded: Further output byte intervals under a reason label (e.g. plan-time
-            deduplication). They join ``origin_excluded`` in one share test: a window is skipped
-            when more than ``ORIGIN_MAX_SHARE`` of its code rows lie in any of these intervals.
-            The skip is counted under the label (``excluded_origin`` for ``origin_excluded``)
-            that covers the most of the window's code rows, the first label on a tie.
+    ``labels`` needs only ``data``, ``rows`` and ``code_rows`` (a ``labels.CodeRows`` will do).
+    No chunk may overlap ``excluded``. ``origin_excluded`` and each ``labeled_excluded`` group
+    (e.g. plan-time deduplication) join one share test: a window is skipped when more than
+    ``ORIGIN_MAX_SHARE`` of its code rows lie in them, counted under the label covering the most
+    of its code rows (``excluded_origin`` for ``origin_excluded``; the first label on a tie).
+    ``min_code_frac`` is the minimum share of window rows that are code.
     """
 
     def __init__(self, labels: ImageLabels, *, excluded: Sequence[tuple[int, int]],
@@ -115,132 +89,73 @@ class WindowSampler:
         self.window_bytes = window_bytes
         self.align = align
         self.min_code_frac = min_code_frac
-        if self._native_tables(labels, excluded, origin_excluded, labeled_excluded):
-            return
-        self._blocked = _interval_prefix(self.size, merge_intervals(excluded))
-        code = labels.code_rows.astype(np.int64)
         groups = {"excluded_origin": list(origin_excluded)}
         for label, intervals in (labeled_excluded or {}).items():
             if label in groups:
                 raise ValueError(f"duplicate exclusion label {label!r}")
             groups[label] = list(intervals)
         self.labels_excluded = list(groups)
-        masks = {label: self._row_mask(intervals) for label, intervals in groups.items()}
-        union = np.maximum.reduce(list(masks.values()))
-        self._code = np.concatenate(([0], np.cumsum(code)))
-        self._origin_code = np.concatenate(([0], np.cumsum(code * union)))
-        self._label_code = ({label: np.concatenate(([0], np.cumsum(code * m))) for label, m in masks.items()}
-                            if len(masks) > 1 else {"excluded_origin": self._origin_code})
-        # Eligible code: code rows with no excluded byte and outside every share-test interval.
-        row_blocked = np.zeros(labels.rows * 2, dtype=np.int64)
-        row_blocked[:self.size] = np.diff(self._blocked)
-        row_blocked = row_blocked.reshape(labels.rows, 2).max(axis=1) if labels.rows else row_blocked[:0]
-        eligible = code * (1 - union) * (1 - row_blocked)
-        self._eligible = np.concatenate(([0], np.cumsum(eligible)))
+        if not self._native_tables(excluded, groups):
+            self._python_tables(excluded, groups)
+        if len(groups) == 1:
+            self._label_code = {"excluded_origin": self._origin_code}
         self.eligible_bytes = 2 * int(self._eligible[-1])
 
-    def _native_tables(self, labels: ImageLabels, excluded: Sequence[tuple[int, int]],
-                       origin_excluded: Sequence[tuple[int, int]],
-                       labeled_excluded: Mapping[str, Sequence[tuple[int, int]]] | None) -> bool:
-        """The rest of ``__init__`` through the native scrambler extension, or False (nothing set).
+    def _python_tables(self, excluded, groups: dict[str, list]) -> None:
+        self._blocked = _interval_prefix(self.size, merge_intervals(excluded))
+        code = self.labels.code_rows.astype(np.int64)
+        masks = {label: self._row_mask(intervals) for label, intervals in groups.items()}
+        union = np.maximum.reduce(list(masks.values()))
+        self._code = _prefix(code)
+        self._origin_code = _prefix(code * union)
+        self._label_code = {label: _prefix(code * m) for label, m in masks.items()}
+        # Eligible code: code rows with no excluded byte and outside every share-test interval.
+        rows = self.labels.rows
+        row_blocked = np.zeros(rows * 2, dtype=np.int64)
+        row_blocked[:self.size] = np.diff(self._blocked)
+        row_blocked = row_blocked.reshape(rows, 2).max(axis=1) if rows else row_blocked[:0]
+        self._eligible = _prefix(code * (1 - union) * (1 - row_blocked))
 
-        Runs the same Python steps as ``__init__`` in the same order (so errors are the same)
-        and hands the array work to ``_native.sampler_tables``, which fills exactly the arrays
-        the numpy code computes or declines.
-        """
-        from datagen.scrambler import backend
+    def _native_tables(self, excluded, groups: dict[str, list]) -> bool:
+        """The same tables through the native scrambler extension; False when it is off or declines."""
         native = backend.engine()
         if native is None or not self.size:
             return False
-        if not (isinstance(excluded, (list, tuple)) and isinstance(origin_excluded, (list, tuple))
-                and (labeled_excluded is None or (type(labeled_excluded) is dict and all(
-                    isinstance(v, (list, tuple)) for v in labeled_excluded.values())))):
-            backend.note_fallback()  # e.g. iterators, which the numpy path must consume itself
-            return False
-        merged = merge_intervals(excluded)
-        code_rows = labels.code_rows
-        if not (isinstance(code_rows, np.ndarray) and code_rows.dtype == np.bool_ and code_rows.ndim == 1):
-            backend.note_fallback()
-            return False
-        groups = {"excluded_origin": list(origin_excluded)}
-        for label, intervals in (labeled_excluded or {}).items():
-            if label in groups:
-                raise ValueError(f"duplicate exclusion label {label!r}")
-            groups[label] = list(intervals)
-        merged_groups = [merge_intervals(intervals) for intervals in groups.values()]
-        rows = len(code_rows)
+        rows = len(self.labels.code_rows)
         blocked = np.empty(self.size + 1, dtype=np.int64)
         code, origin, eligible = (np.empty(rows + 1, dtype=np.int64) for _ in range(3))
         per_label = [np.empty(rows + 1, dtype=np.int64) for _ in groups] if len(groups) > 1 else None
-        if not native.sampler_tables(self.size, np.ascontiguousarray(code_rows), merged, merged_groups,
+        if not native.sampler_tables(self.size, np.ascontiguousarray(self.labels.code_rows),
+                                     merge_intervals(excluded), [merge_intervals(g) for g in groups.values()],
                                      blocked, code, origin, per_label, eligible):
             backend.note_fallback()
             return False
-        self._blocked = blocked
-        self.labels_excluded = list(groups)
-        self._code = code
-        self._origin_code = origin
-        self._label_code = (dict(zip(groups, per_label)) if per_label is not None
-                            else {"excluded_origin": self._origin_code})
-        self._eligible = eligible
-        self.eligible_bytes = 2 * int(self._eligible[-1])
+        self._blocked, self._code, self._origin_code, self._eligible = blocked, code, origin, eligible
+        if per_label is not None:
+            self._label_code = dict(zip(groups, per_label))
         return True
-
-    def _native_random_phase(self, rng: np.random.Generator, starts: np.ndarray, lengths: np.ndarray, limit: Any,
-                             patience: int, kmax: int, wu: int, stats: dict[str, int]) -> list[list[Chunk]] | None:
-        """The random phase of ``sample_disjoint`` through the native scrambler extension.
-
-        The extension draws through ``rng``'s own methods, with the arguments and in the order
-        of the loop in ``sample_disjoint``, and runs ``_pick`` / ``_cut`` / ``window_ok`` in C++.
-        Returns the windows (and counts the rejections into ``stats``), or None, before any
-        draw, when the native backend is off or declines: the Python loop then runs.
-        """
-        from datagen.scrambler import backend
-        native = backend.engine()
-        if native is None or type(rng) is not np.random.Generator:
-            return None
-        if not (isinstance(limit, int) and 0 <= limit < 1 << 62 or limit == np.inf) or not all(
-                isinstance(v, int) and -1 << 62 < v < 1 << 62
-                for v in (patience, kmax, wu, self.align, self.window_bytes)):
-            backend.note_fallback()
-            return None
-        result = native.disjoint_random_phase(
-            rng, starts, lengths, -1 if limit == np.inf else limit, patience, kmax, wu, self.align,
-            np.arange(1, wu) if kmax > 1 else None, self._code, self._origin_code,
-            list(self._label_code.values()), self.min_code_frac, self.window_bytes // 2, ORIGIN_MAX_SHARE)
-        if result is None:
-            backend.note_fallback()
-            return None
-        windows, no_position, low_code, rejected = result
-        stats["no_position"] += no_position
-        stats["low_code"] += low_code
-        for label, count in zip(self._label_code, rejected):
-            stats[label] += count
-        return [[Chunk(offset, size) for offset, size in chunks] for chunks in windows]
 
     def _row_mask(self, intervals: Sequence[tuple[int, int]]) -> np.ndarray:
         """1 on rows with any byte inside ``intervals``."""
         rows = self.labels.rows
         if not self.size:
             return np.zeros(rows, dtype=np.int64)
-        covered = np.diff(_interval_prefix(self.size, merge_intervals(intervals)))
         padded = np.zeros(rows * 2, dtype=np.int64)
-        padded[:self.size] = covered
+        padded[:self.size] = np.diff(_interval_prefix(self.size, merge_intervals(intervals)))
         return padded.reshape(rows, 2).max(axis=1)
 
     def _rows(self, prefix: np.ndarray, offset: np.ndarray | int, size: int):
         return prefix[(offset + size) // 2] - prefix[offset // 2]
 
+    def _sum(self, prefix: np.ndarray, chunks: Sequence[Chunk]) -> int:
+        return sum(int(self._rows(prefix, c.offset, c.size)) for c in chunks)
+
     def window_ok(self, chunks: Sequence[Chunk]) -> tuple[bool, str]:
-        code = sum(int(self._rows(self._code, c.offset, c.size)) for c in chunks)
-        origin = sum(int(self._rows(self._origin_code, c.offset, c.size)) for c in chunks)
+        code, origin = self._sum(self._code, chunks), self._sum(self._origin_code, chunks)
         if code < self.min_code_frac * (self.window_bytes // 2):
             return False, "low_code"
         if code and origin > ORIGIN_MAX_SHARE * code:
-            if len(self._label_code) == 1:
-                return False, "excluded_origin"
-            shares = {label: sum(int(self._rows(prefix, c.offset, c.size)) for c in chunks)
-                      for label, prefix in self._label_code.items()}
+            shares = {label: self._sum(prefix, chunks) for label, prefix in self._label_code.items()}
             return False, max(shares, key=lambda label: shares[label])  # first label wins a tie
         return True, ""
 
@@ -254,96 +169,113 @@ class WindowSampler:
                         patience: int = DISJOINT_PATIENCE) -> tuple[list[list[Chunk]], dict[str, int]]:
         """Up to ``count`` windows (None: as many as fit) of which no two share a byte.
 
-        Chunks avoid excluded bytes and every byte an earlier chunk (of this window or an
-        earlier one) took. The sequence is fixed by the generator's state alone: ``count`` only
-        says where to stop, so a call with a smaller count returns a prefix of a larger one.
+        Chunks avoid excluded bytes and every byte an earlier chunk took. The sequence depends on
+        the generator's state alone: a smaller ``count`` returns a prefix of a larger one.
 
-        1. Random phase, like ``sample``: k in 1..max_chunks, random cut sizes, each chunk at a
-           uniformly drawn free position; the window is kept when it passes ``window_ok``. The
-           phase ends after ``patience`` consecutive rejected draws (or at ``count``).
-        2. Fill phase (deterministic), when more windows are wanted: single-chunk windows
-           greedily left to right through the free space (the most equal-sized windows that
-           fit), then, with max_chunks > 1, windows packed from the remaining free fragments
-           that hold code, largest first, up to max_chunks pieces each. A packed window that
-           fails ``window_ok`` gives up its fragment of least eligible-code density and the
-           others go back to the pool.
+        1. Random phase: k in 1..max_chunks, random cut sizes, each chunk at a uniformly drawn
+           free position; a window is kept when it passes ``window_ok``. It ends after
+           ``patience`` consecutive rejected draws (or at ``count``).
+        2. Fill phase, when more windows are wanted: single-chunk windows greedily left to right,
+           then (max_chunks > 1) windows packed from the free fragments holding code (see
+           ``_fill_packed``).
 
-        The number produced is ``len(windows)``; fewer than ``count`` means the image is full.
-        Stats count rejected draws (random phase) and rejected packs (``fill_rejected``).
+        Fewer than ``count`` windows means the image is full. Stats count rejected draws and
+        rejected packs (``fill_rejected``).
         """
         stats = {"no_position": 0, "low_code": 0, "excluded_origin": 0, "fill_rejected": 0,
                  **{label: 0 for label in self.labels_excluded}}
         limit = np.inf if count is None else count
-        out: list[list[Chunk]] = []
-        a = self.align
-        n = self.size // a
-        wu = self.window_bytes // a
+        a, n, wu = self.align, self.size // self.align, self.window_bytes // self.align
         if limit <= 0 or n < 1:
-            return out, stats
-        unit_edges = np.arange(n + 1, dtype=np.int64) * a
-        blocked_u = np.diff(self._blocked[unit_edges]) > 0
-        used = np.zeros(n, dtype=bool)
-        starts, lengths = _runs(~blocked_u)
+            return [], stats
+        blocked_u = np.diff(self._blocked[np.arange(n + 1, dtype=np.int64) * a]) > 0
         kmax = min(max_chunks, wu)
-        fails = 0
-        drawn = self._native_random_phase(rng, starts, lengths, limit, patience, kmax, wu, stats)
-        for chunks in drawn or ():
+        out = self._random_phase(rng, _runs(~blocked_u), limit, patience, kmax, stats)
+        used = np.zeros(n, dtype=bool)
+        for chunks in out:
             for c in chunks:
                 used[c.offset // a:(c.offset + c.size) // a] = True
-            out.append(chunks)
-        while drawn is None and len(out) < limit and fails < patience and len(starts):
+        if len(out) < limit:
+            self._fill_single(out, used, blocked_u, limit)
+        if len(out) < limit and kmax >= 2:
+            self._fill_packed(out, ~(used | blocked_u), limit, kmax, stats)
+        return out, stats
+
+    def _random_phase(self, rng, runs, limit, patience: int, kmax: int, stats: dict[str, int]) -> list[list[Chunk]]:
+        drawn = self._native_random_phase(rng, *runs, limit, patience, kmax, stats)
+        if drawn is not None:
+            return drawn
+        a, wu = self.align, self.window_bytes // self.align
+        starts, lengths = runs
+        out: list[list[Chunk]] = []
+        fails = 0
+        while len(out) < limit and fails < patience and len(starts):
             k = int(rng.integers(1, kmax + 1))
             if k == 1:
                 sizes = [wu]
             else:
                 cuts = np.sort(rng.choice(np.arange(1, wu), size=k - 1, replace=False))
                 sizes = np.diff(np.concatenate(([0], cuts, [wu]))).tolist()
-            s2, l2 = starts, lengths
-            chunks = []
+            s2, l2, chunks = starts, lengths, []
             for size in sizes:
                 pos = _pick(rng, s2, l2, int(size))
                 if pos is None:
                     break
                 s2, l2 = _cut(s2, l2, pos, int(size))
                 chunks.append(Chunk(pos * a, int(size) * a))
-            if len(chunks) != k:
-                stats["no_position"] += 1
-                fails += 1
-                continue
-            ok, reason = self.window_ok(chunks)
+            ok, reason = self.window_ok(chunks) if len(chunks) == k else (False, "no_position")
             if not ok:
                 stats[reason] += 1
                 fails += 1
                 continue
             fails = 0
             starts, lengths = s2, l2
-            for c in chunks:
-                used[c.offset // a:(c.offset + c.size) // a] = True
             out.append(chunks)
-        if len(out) >= limit:
-            return out, stats
+        return out
 
-        # Fill phase 1: greedy single-chunk windows (earliest fitting offset first).
-        free = ~(used | blocked_u)
-        if n >= wu:
-            fp = np.concatenate(([0], np.cumsum(free, dtype=np.int64)))
-            offs = np.flatnonzero(fp[wu:] - fp[:-wu] == wu)
-            if len(offs):
-                offs = offs[self._single_ok(offs * a)]
-            pos = 0
-            while len(out) < limit:
-                j = int(np.searchsorted(offs, pos))
-                if j == len(offs):
-                    break
-                u = int(offs[j])
-                out.append([Chunk(u * a, wu * a)])
-                used[u:u + wu] = True
-                pos = u + wu
-        if len(out) >= limit or kmax < 2:
-            return out, stats
+    def _native_random_phase(self, rng, starts, lengths, limit, patience: int, kmax: int,
+                             stats: dict[str, int]) -> list[list[Chunk]] | None:
+        """The random phase in C++ (same draws through ``rng``), or None before any draw."""
+        native = backend.engine()
+        if native is None:
+            return None
+        wu = self.window_bytes // self.align
+        result = native.disjoint_random_phase(
+            rng, starts, lengths, -1 if limit == np.inf else limit, patience, kmax, wu, self.align,
+            np.arange(1, wu) if kmax > 1 else None, self._code, self._origin_code,
+            list(self._label_code.values()), self.min_code_frac, self.window_bytes // 2, ORIGIN_MAX_SHARE)
+        if result is None:
+            backend.note_fallback()
+            return None
+        windows, stats["no_position"], stats["low_code"], rejected = result
+        for label, count in zip(self._label_code, rejected):
+            stats[label] += count
+        return [[Chunk(offset, size) for offset, size in chunks] for chunks in windows]
 
-        # Fill phase 2: pack free fragments that hold code, largest first.
-        fs, fl = _runs(~(used | blocked_u))
+    def _fill_single(self, out: list, used: np.ndarray, blocked_u: np.ndarray, limit) -> None:
+        """Greedy single-chunk windows through the free space, earliest fitting offset first."""
+        a, wu = self.align, self.window_bytes // self.align
+        if len(used) < wu:
+            return
+        fp = _prefix((~(used | blocked_u)).astype(np.int64))
+        offs = np.flatnonzero(fp[wu:] - fp[:-wu] == wu)
+        if len(offs):
+            offs = offs[self._single_ok(offs * a)]
+        j = 0
+        while len(out) < limit and j < len(offs):
+            u = int(offs[j])
+            out.append([Chunk(u * a, wu * a)])
+            used[u:u + wu] = True
+            j = int(np.searchsorted(offs, u + wu))
+
+    def _fill_packed(self, out: list, free: np.ndarray, limit, kmax: int, stats: dict[str, int]) -> None:
+        """Windows packed from free fragments that hold code, largest first, up to kmax pieces.
+
+        A pack that fails ``window_ok`` drops its fragment of least eligible-code density; the
+        other fragments go back to the pool.
+        """
+        a, wu = self.align, self.window_bytes // self.align
+        fs, fl = _runs(free)
         if len(fs):
             code = self._rows(self._code, fs * a, fl * a)
             fs, fl = fs[code > 0], fl[code > 0]
@@ -360,27 +292,22 @@ class WindowSampler:
                 if -neg > take:
                     rest = (neg + take, start + take)
             if need:
-                break  # the kmax largest fragments left are shorter than a window
-            ok, _ = self.window_ok(pieces)
-            if ok:
+                return  # the kmax largest fragments left are shorter than a window
+            if self.window_ok(pieces)[0]:
                 out.append(pieces)
                 if rest is not None:
                     heapq.heappush(heap, rest)
                 continue
             stats["fill_rejected"] += 1
-            density = [(int(self._rows(self._eligible, s * a, -neg * a)) / -neg, s) for neg, s in popped]
-            worst = min(density)[1]
+            worst = min((int(self._rows(self._eligible, s * a, -neg * a)) / -neg, s) for neg, s in popped)[1]
             for item in popped:
                 if item[1] != worst:
                     heapq.heappush(heap, item)
-        return out, stats
-
 
 
 def _runs(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Starts and lengths of the runs of True in ``mask``."""
-    padded = np.concatenate(([False], mask, [False])).astype(np.int8)
-    edges = np.flatnonzero(np.diff(padded))
+    edges = np.flatnonzero(np.diff(np.concatenate(([False], mask, [False])).astype(np.int8)))
     return edges[::2].astype(np.int64), (edges[1::2] - edges[::2]).astype(np.int64)
 
 
@@ -401,26 +328,19 @@ def _pick(rng: np.random.Generator, starts: np.ndarray, lengths: np.ndarray, siz
 def _cut(starts: np.ndarray, lengths: np.ndarray, pos: int, size: int) -> tuple[np.ndarray, np.ndarray]:
     """Remove units [pos, pos + size) (inside one run) from the run list."""
     i = int(np.searchsorted(starts, pos, side="right")) - 1
-    s, length = int(starts[i]), int(lengths[i])
-    new_s, new_l = [], []
-    if pos > s:
-        new_s.append(s)
-        new_l.append(pos - s)
-    if s + length > pos + size:
-        new_s.append(pos + size)
-        new_l.append(s + length - pos - size)
-    return (np.concatenate((starts[:i], np.asarray(new_s, dtype=np.int64), starts[i + 1:])),
-            np.concatenate((lengths[:i], np.asarray(new_l, dtype=np.int64), lengths[i + 1:])))
+    s, end = int(starts[i]), int(starts[i] + lengths[i])
+    keep = [(s, pos - s)] * (pos > s) + [(pos + size, end - pos - size)] * (end > pos + size)
+    new_s = np.asarray([k[0] for k in keep], dtype=np.int64)
+    new_l = np.asarray([k[1] for k in keep], dtype=np.int64)
+    return (np.concatenate((starts[:i], new_s, starts[i + 1:])),
+            np.concatenate((lengths[:i], new_l, lengths[i + 1:])))
 
 
 def head_rows(labels: ImageLabels, chunk: Chunk) -> int:
     """Leading rows of ``chunk`` that belong to an instruction started before it."""
     r0 = chunk.offset // 2
     count = 0
-    while count < chunk.size // 2:
-        cover = labels.cover[r0 + count]
-        if cover < 0 or cover >= r0:
-            break
+    while count < chunk.size // 2 and 0 <= labels.cover[r0 + count] < r0:
         count += 1
     return count
 
@@ -430,26 +350,23 @@ def assemble_record(labels: ImageLabels, chunks: Sequence[Chunk], *, max_chunks:
     """Concatenate chunk slices of the whole-image labels into one window record."""
     if not 1 <= len(chunks) <= max_chunks:
         raise ValueError(f"window has {len(chunks)} chunks; allowed 1..{max_chunks}")
-    parts: dict[str, list[np.ndarray]] = {k: [] for k in
-                                          ("bytes", "chunk_id", "field_type", "field_id", "start",
-                                           "length", "instr_class")}
-    heads = np.zeros(max_chunks, dtype=np.uint8)
-    offsets = np.full(max_chunks, -1, dtype=np.int64)
     data = np.frombuffer(labels.data, dtype=np.uint8)
-    for index, chunk in enumerate(chunks):
-        r0, r1 = chunk.offset // 2, (chunk.offset + chunk.size) // 2
-        parts["bytes"].append(data[chunk.offset:chunk.offset + chunk.size])
-        parts["chunk_id"].append(np.full(r1 - r0, index, dtype=np.uint8))
-        parts["field_type"].append(labels.field_type[16 * r0:16 * r1])
-        parts["field_id"].append(labels.field_id[16 * r0:16 * r1])
-        parts["start"].append(labels.start[r0:r1])
-        parts["length"].append(labels.length[r0:r1])
-        parts["instr_class"].append(labels.instr_class[r0:r1])
-        heads[index] = head_rows(labels, chunk)
-        offsets[index] = chunk.offset
+    parts: dict[str, list[np.ndarray]] = {}
+    for index, c in enumerate(chunks):
+        r0, r1 = c.offset // 2, (c.offset + c.size) // 2
+        for name, part in (("bytes", data[c.offset:c.offset + c.size]),
+                           ("chunk_id", np.full(r1 - r0, index, dtype=np.uint8)),
+                           ("field_type", labels.field_type[16 * r0:16 * r1]),
+                           ("field_id", labels.field_id[16 * r0:16 * r1]),
+                           ("start", labels.start[r0:r1]), ("length", labels.length[r0:r1]),
+                           ("instr_class", labels.instr_class[r0:r1])):
+            parts.setdefault(name, []).append(part)
     record = {k: np.concatenate(v) for k, v in parts.items()}
-    record["head_rows"] = heads
-    record["offset"] = offsets
+    record["head_rows"] = np.zeros(max_chunks, dtype=np.uint8)
+    record["offset"] = np.full(max_chunks, -1, dtype=np.int64)
+    for index, c in enumerate(chunks):
+        record["head_rows"][index] = head_rows(labels, c)
+        record["offset"][index] = c.offset
     fields = RECORD_FIELDS(len(record["bytes"]), max_chunks)
     for name in ("level", "seed", "scrambler_level", "randomize", "image_id", "encoding_id"):
         record[name] = np.asarray(meta[name], dtype=fields[name][0])
@@ -502,10 +419,9 @@ class ShardWriter:
         self.directory.mkdir(parents=True, exist_ok=True)
         arrays = {}
         for name, (dtype, shape) in self.fields.items():
-            stacked = np.stack([np.asarray(r[name], dtype=dtype) for r in self.buffer])
-            if stacked.shape[1:] != shape:
-                raise ValueError(f"{name}: record shape {stacked.shape[1:]} != {shape}")
-            arrays[name] = stacked
+            arrays[name] = np.stack([np.asarray(r[name], dtype=dtype) for r in self.buffer])
+            if arrays[name].shape[1:] != shape:
+                raise ValueError(f"{name}: record shape {arrays[name].shape[1:]} != {shape}")
         name = f"shard-{len(self.shards):05d}.npz"
         write_npz(self.directory / name, arrays)
         self.shards.append(name)
@@ -516,13 +432,12 @@ class ShardWriter:
 
 def verify_record(record: dict[str, np.ndarray], *, window_bytes: int, align: int, max_chunks: int,
                   encoding_meta: dict[str, Any], image: LoadedImage) -> list[str]:
-    """Check one record against training.md's invariants (adapted for cut instructions).
+    """Check one record against training.md's invariants (adapted for cut instructions); up to 20 errors.
 
-    ``encoding_meta`` holds the record's encoding row from dataset.json (``level``, ``seed``,
-    ``scrambler_level``, ``randomize``); ``image`` is the record's image under that encoding.
-    The decode/encode checks use the scrambler codec, independently of the label tables'
-    construction; the per-bit labels of every visible instruction are then compared with the
-    table of the spec the codec decoded.
+    ``encoding_meta`` is the record's encoding row from dataset.json; ``image`` the record's
+    image under that encoding. Instructions are decoded and re-encoded with the scrambler
+    codec, independently of the label tables, and their per-bit labels compared with the table
+    of the decoded spec.
     """
     errors: list[str] = []
 
@@ -530,20 +445,16 @@ def verify_record(record: dict[str, np.ndarray], *, window_bytes: int, align: in
         if len(errors) < 20:
             errors.append(msg)
 
-    rows = window_bytes // 2
     for name, (dtype, shape) in RECORD_FIELDS(window_bytes, max_chunks).items():
         value = record[name]
         if value.dtype != np.dtype(dtype) or value.shape != shape:
             err(f"{name}: dtype/shape {value.dtype}{value.shape} != {np.dtype(dtype)}{shape}")
     if errors:
         return errors
-    # One encoding per window: record scalars must equal the encoding's row.
-    expected = {"level": encoding_meta["level"], "seed": encoding_meta["seed"],
-                "scrambler_level": encoding_meta["scrambler_level"],
-                "randomize": encoding_meta["randomize"]}
-    for name, want in expected.items():
-        if record[name].item() != want:
-            err(f"{name}={record[name].item()} disagrees with encoding {encoding_meta['dir']} ({want})")
+    for name in ("level", "seed", "scrambler_level", "randomize"):  # one encoding per window
+        if record[name].item() != encoding_meta[name]:
+            err(f"{name}={record[name].item()} disagrees with encoding {encoding_meta['dir']} "
+                f"({encoding_meta[name]})")
     chunk_id = record["chunk_id"].astype(np.int64)
     if chunk_id[0] != 0 or (np.diff(chunk_id) < 0).any() or (np.diff(chunk_id) > 1).any():
         err("chunk_id is not 0..k-1 nondecreasing in steps of 1")
@@ -552,69 +463,68 @@ def verify_record(record: dict[str, np.ndarray], *, window_bytes: int, align: in
     if k > max_chunks:
         err(f"{k} chunks > max {max_chunks}")
         return errors
-    offsets = record["offset"]
-    if (offsets[k:] != -1).any() or (record["head_rows"][k:] != 0).any():
+    if (record["offset"][k:] != -1).any() or (record["head_rows"][k:] != 0).any():
         err("unused chunk slots must have offset -1 and head_rows 0")
-    lab = image.labels
-    data = lab.data
-    window = record["bytes"].tobytes()
-    ftype = record["field_type"].reshape(rows, 16)
-    fid = record["field_id"].reshape(rows, 16)
     for c in range(k):
-        crows = np.flatnonzero(chunk_id == c)
-        a, b = int(crows[0]), int(crows[-1]) + 1
-        size = 2 * (b - a)
-        off = int(offsets[c])
-        if off < 0 or off % align or size % align or off + size > len(data):
-            err(f"chunk {c}: offset {off} size {size} misaligned or outside the image")
-            continue
-        if window[2 * a:2 * b] != data[off:off + size]:
-            err(f"chunk {c}: bytes differ from the image at output offset {off:#x}")
-            continue
-        # Rows are all-code or all-not-code; not-code rows carry only the not-code labels.
-        not_code = ftype[a:b] == FT_NOT_CODE
-        if ((fid[a:b] < 0) != not_code).any():
-            err(f"chunk {c}: field_id -1 does not coincide with field_type 4")
-        row_nc = not_code.all(axis=1)
-        if (not_code.any(axis=1) != row_nc).any():
-            err(f"chunk {c}: a row mixes code and not-code bits")
-        head = int(record["head_rows"][c])
-        if head > 3:
-            err(f"chunk {c}: head_rows {head} > 3")
-        r = a
-        for _ in range(head):
-            if r >= b or row_nc[r - a] or record["start"][r] or record["length"][r] or record["instr_class"][r] != -1:
-                err(f"chunk {c}: head row {r - a} is not a non-start code row")
-            r += 1
-        if r < b and not row_nc[r - a] and not record["start"][r]:
-            err(f"chunk {c}: head_rows {head} undercounts the leading continuation rows")
-            continue
-        if head:
-            _check_instruction(record, image, ftype, fid, off, a, b, start_row=a - head_cover(lab, off),
-                               cut_head=True, err=err, chunk=c)
-        while r < b:
-            if row_nc[r - a]:
-                if record["start"][r] or record["length"][r] or record["instr_class"][r] != -1:
-                    err(f"row {r}: not-code row carries start/length/class labels")
-                r += 1
-                continue
-            if record["start"][r] != 1:
-                err(f"row {r}: code row after a complete instruction is not a start (gap/overlap)")
-                break
-            n = int(record["length"][r])
-            klass = int(record["instr_class"][r])
-            if not 1 <= n <= 4 or not 0 <= klass < len(CLASS_NAMES):
-                err(f"row {r}: length {n} or instr_class {klass} out of range")
-                break
-            for q in range(r + 1, min(r + n, b)):
-                if row_nc[q - a] or record["start"][q] or record["length"][q] or record["instr_class"][q] != -1:
-                    err(f"row {q}: interior row of the instruction at row {r} is a start, not code, or labeled")
-            _check_instruction(record, image, ftype, fid, off, a, b, start_row=r, cut_head=False,
-                               err=err, chunk=c)
-            r += n
-        if r > b and r - b >= 4:
-            err(f"chunk {c}: last instruction overruns by {r - b} rows")
+        rows = np.flatnonzero(chunk_id == c)
+        _verify_chunk(record, image, c, int(rows[0]), int(rows[-1]) + 1, align, err)
     return errors
+
+
+def _labeled(record, r: int) -> bool:
+    return bool(record["start"][r] or record["length"][r] or record["instr_class"][r] != -1)
+
+
+def _verify_chunk(record, image: LoadedImage, c: int, a: int, b: int, align: int,
+                  err: Callable[[str], None]) -> None:
+    """Check chunk ``c`` (window rows a..b): bytes, code/not-code rows, head rows, instructions."""
+    data = image.labels.data
+    off, size = int(record["offset"][c]), 2 * (b - a)
+    if off < 0 or off % align or size % align or off + size > len(data):
+        return err(f"chunk {c}: offset {off} size {size} misaligned or outside the image")
+    if record["bytes"].tobytes()[2 * a:2 * b] != data[off:off + size]:
+        return err(f"chunk {c}: bytes differ from the image at output offset {off:#x}")
+    ftype = record["field_type"].reshape(-1, 16)
+    fid = record["field_id"].reshape(-1, 16)
+    # Rows are all-code or all-not-code; not-code rows carry only the not-code labels.
+    not_code = ftype[a:b] == FT_NOT_CODE
+    if ((fid[a:b] < 0) != not_code).any():
+        err(f"chunk {c}: field_id -1 does not coincide with field_type 4")
+    row_nc = not_code.all(axis=1)
+    if (not_code.any(axis=1) != row_nc).any():
+        err(f"chunk {c}: a row mixes code and not-code bits")
+    head = int(record["head_rows"][c])
+    if head > 3:
+        err(f"chunk {c}: head_rows {head} > 3")
+    r = a
+    for _ in range(head):
+        if r >= b or row_nc[r - a] or _labeled(record, r):
+            err(f"chunk {c}: head row {r - a} is not a non-start code row")
+        r += 1
+    if r < b and not row_nc[r - a] and not record["start"][r]:
+        return err(f"chunk {c}: head_rows {head} undercounts the leading continuation rows")
+    check = lambda start_row, cut_head: _check_instruction(record, image, ftype, fid, off, a, b, start_row=start_row,
+                                                            cut_head=cut_head, err=err, chunk=c)
+    if head:
+        check(a - head_cover(image.labels, off), True)
+    while r < b:
+        if row_nc[r - a]:
+            if _labeled(record, r):
+                err(f"row {r}: not-code row carries start/length/class labels")
+            r += 1
+            continue
+        if record["start"][r] != 1:
+            return err(f"row {r}: code row after a complete instruction is not a start (gap/overlap)")
+        n, klass = int(record["length"][r]), int(record["instr_class"][r])
+        if not 1 <= n <= 4 or not 0 <= klass < len(CLASS_NAMES):
+            return err(f"row {r}: length {n} or instr_class {klass} out of range")
+        for q in range(r + 1, min(r + n, b)):
+            if row_nc[q - a] or _labeled(record, q):
+                err(f"row {q}: interior row of the instruction at row {r} is a start, not code, or labeled")
+        check(r, False)
+        r += n
+    if r - b >= 4:
+        err(f"chunk {c}: last instruction overruns by {r - b} rows")
 
 
 def head_cover(labels: ImageLabels, chunk_offset: int) -> int:
@@ -628,52 +538,39 @@ def _check_instruction(record, image: LoadedImage, ftype, fid, chunk_offset: int
                        start_row: int, cut_head: bool, err: Callable[[str], None], chunk: int) -> None:
     """Decode one instruction with the scrambler codec and compare bytes and per-bit labels.
 
-    ``start_row`` is the window row of the instruction's first parcel (below ``a`` for an
-    instruction cut at the chunk head). Fully contained instructions are decoded from the
-    window bytes; cut ones from the whole image at the corresponding output offset.
+    ``start_row`` is the window row of its first parcel (below ``a`` for an instruction cut at
+    the chunk head). Contained instructions are decoded from the window bytes, cut ones from
+    the whole image.
     """
     enc = image.encoding
-    window = record["bytes"].tobytes()
-    image_offset = chunk_offset + 2 * (start_row - a)
-    contained = not cut_head and start_row + int(record["length"][start_row]) <= b
-    if contained:
-        source, at, end = window, 2 * start_row, 2 * b
+    if not cut_head and start_row + int(record["length"][start_row]) <= b:
+        source, at, end = record["bytes"].tobytes(), 2 * start_row, 2 * b
     else:
-        source, at, end = image.labels.data, image_offset, len(image.labels.data)
+        source = image.labels.data
+        at, end = chunk_offset + 2 * (start_row - a), len(source)
     try:
         inst = enc.decode(source, at, end)
     except ValueError as exc:
-        err(f"chunk {chunk} row {start_row}: codec rejects the bytes: {exc}")
-        return
+        return err(f"chunk {chunk} row {start_row}: codec rejects the bytes: {exc}")
     if not cut_head:
         klass = int(record["instr_class"][start_row])
         if CLASS_NAMES[klass] != inst.spec_id:
-            err(f"row {start_row}: instr_class {CLASS_NAMES[klass]} but bytes decode as {inst.spec_id}")
-            return
+            return err(f"row {start_row}: instr_class {CLASS_NAMES[klass]} but bytes decode as {inst.spec_id}")
         if inst.length != 2 * int(record["length"][start_row]):
-            err(f"row {start_row}: length {record['length'][start_row]} parcels but decoded {inst.length} bytes")
-            return
+            return err(f"row {start_row}: length {record['length'][start_row]} parcels but decoded {inst.length} bytes")
     try:
         again = enc.encode(inst.spec_id, inst.values)
     except ValueError as exc:
-        err(f"row {start_row}: re-encode of {inst.spec_id} failed: {exc}")
-        return
+        return err(f"row {start_row}: re-encode of {inst.spec_id} failed: {exc}")
     if again != source[at:at + inst.length]:
         err(f"row {start_row}: re-encoding {inst.spec_id} does not reproduce the bytes")
     table = enc.labels(inst.spec_id)
-    nrows = inst.length // 2
-    for j in range(nrows):
-        r = start_row + j
-        if not a <= r < b:
-            continue
-        want_t = table.field_type[16 * j:16 * j + 16]
-        want_i = table.field_id[16 * j:16 * j + 16]
-        if (ftype[r] != want_t).any() or (fid[r] != want_i).any():
-            err(f"row {r}: per-bit labels disagree with {inst.spec_id} under this encoding")
-            return
-    # Bits in a field share one field type. (A plain dict pass: at most 64 bits per instruction,
-    # where one np.unique call per field id dominated the verify profile.)
-    rows_vis = [start_row + j for j in range(nrows) if a <= start_row + j < b]
+    rows_vis = [start_row + j for j in range(inst.length // 2) if a <= start_row + j < b]
+    for r in rows_vis:
+        j = r - start_row
+        if (ftype[r] != table.field_type[16 * j:16 * j + 16]).any() or (fid[r] != table.field_id[16 * j:16 * j + 16]).any():
+            return err(f"row {r}: per-bit labels disagree with {inst.spec_id} under this encoding")
+    # Bits in a field share one field type (a plain dict pass: at most 64 bits).
     first_type: dict[int, int] = {}
     mixed: set[int] = set()
     for ident, kind in zip(fid[rows_vis].ravel().tolist(), ftype[rows_vis].ravel().tolist()):
