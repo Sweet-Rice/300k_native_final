@@ -1,4 +1,4 @@
-"""dataset.json: record format, label enums, the document itself and the composition log."""
+"""dataset.json: the document, its label enums and fixed notes."""
 from __future__ import annotations
 
 from typing import Any
@@ -8,8 +8,7 @@ import numpy as np
 from datagen.corpus.labels import CLASS_NAMES, FIELD_TYPE_NAMES, PADDING_CLASS
 from datagen.corpus.windows import RECORD_FIELDS
 
-from .common import DATASET_FORMAT
-from .plan import IDENTITY_SEED
+from .common import ALIGN, DATASET_FORMAT, IDENTITY_SEED, MIN_CODE_ROWS, SHARD_SIZE, WINDOW_BYTES
 
 
 LADDER_RUNGS = [
@@ -34,11 +33,6 @@ LADDER_LIMITS = [
     "executable sections), so the randomized lane is narrow.",
     "The same seed at different levels shares codebooks, so encoding hold-outs hold out whole seeds.",
 ]
-
-
-def record_format(window_bytes: int, max_chunks: int) -> dict[str, Any]:
-    return {name: {"dtype": np.dtype(dtype).name, "shape": list(shape)}
-            for name, (dtype, shape) in RECORD_FIELDS(window_bytes, max_chunks).items()}
 
 
 def label_enums() -> dict[str, Any]:
@@ -70,82 +64,75 @@ def label_enums() -> dict[str, Any]:
     }
 
 
-def dataset_document(args, index, planned, counts, stats, coverage, shards, budget, composition) -> dict[str, Any]:
-    params = {
-        "window_bytes": args.window_bytes, "align": args.align,
-        "windows_per_image": 64, "stride": None,
-        "max_chunks": args.max_chunks, "min_code_rows": args.min_code_rows,
+SHARING_NOTES = (
+    "With --share-identity the identity lane (seed -1, L0, the one real encoding) may "
+    "be in the train side of this dataset and of --disjoint-from datasets also built "
+    "with the flag, so both may hold the same real RV32IMC windows; shared_with lists "
+    "the datasets checked here that do. Scrambled seeds, their language_ids and the "
+    "hold-out sets are checked as without the flag. A dataset built earlier with the "
+    "flag records share_identity only; its partners are named by the later run.")
+ORDERING = ("Records are written in (encoding dir, image stem, sampling) order, not shuffled; "
+            "loaders should shuffle across shards.")
+SKIPPED_NOTES = (
+    "Window-sampling counters count rejected draws; duplicate_language_id counts (encoding, "
+    "image) pairs dropped because an encoding with the same language_id (same ISA, so "
+    "identical bytes and labels) already covers the image; the lowest scrambler level is "
+    "kept. skipped_encodings lists each affected directory. quarantined_group counts "
+    "(encoding, image) pairs of quarantined groups; dedup_cross_project and dedup_common count "
+    "windows skipped by the deduplication share test (see dedup). not_train_seed and "
+    "not_emitted count (encoding, image) pairs left out by --train-seeds and --emit; "
+    "fill_rejected counts packed windows sample_disjoint rejected in its fill phase.")
+COMPOSITION_NOTES = (
+    "composition[split][tier][project][level] over the tasks of that cell: windows, "
+    "eligible_bytes (code bytes outside excluded ranges, excluded-origin regions and "
+    "deduplicated intervals; a train/seen task counts in both train and seen) and coverage "
+    "= windows x window_bytes / eligible_bytes (windows may also hold non-code and some "
+    "excluded-origin bytes, so coverage is not bounded by 1; in flat and stride modes "
+    "windows overlap). Tier 'untiered' = images without corpus.tier.")
+
+
+def _parameters(args) -> dict[str, Any]:
+    return {
+        "window_bytes": WINDOW_BYTES, "align": ALIGN, "windows_per_image": 64, "stride": None,
+        "max_chunks": args.max_chunks, "min_code_rows": MIN_CODE_ROWS,
         "exclude_origin": sorted(set(args.exclude_origin)), "heldout_seeds": args.heldout_seeds,
-        "heldout_projects": args.heldout_projects, "heldout_programs": args.heldout_programs, "seen_frac": args.seen_frac,
-        "heldout_programs_tiers": args.heldout_programs_tier_list,  # None = every tier
-        "exclude_groups": str(args.exclude_groups) if args.exclude_groups else None,
-        "split_seed": args.split_seed, "shard_size": args.shard_size, "rng_seed": args.rng_seed,
-        "sampling": "budgeted", "target_windows": args.target_windows,
+        "heldout_projects": args.heldout_projects, "heldout_programs": args.heldout_programs,
+        "seen_frac": args.seen_frac, "heldout_programs_tiers": args.heldout_programs_tier_list,
+        "exclude_groups": None, "split_seed": args.split_seed, "shard_size": SHARD_SIZE,
+        "rng_seed": args.rng_seed, "sampling": "budgeted", "target_windows": args.target_windows,
         "tier_weights": args.tier_weight_map, "project_cap": args.project_cap,
-        "level_weights": args.level_weight_map, "profile_weights": args.profile_weight_map,
+        "level_weights": args.level_weight_map, "profile_weights": None,
         "train_seeds": None, "emit": "train,seen", "disjoint_from": [],
         "disjoint_encodings_from": [str(d) for d in args.disjoint_encodings_from],
         "heldout_superset_of": [str(d) for d in args.heldout_superset_of],
         "corpus": str(args.corpus), "passes": args.passes, "share_identity": args.share_identity,
     }
-    encodings = [{k: v for k, v in e.items() if k != "images"} | {"image_count": len(e["images"])}
-                 for e in planned["encodings"]]
-    images = [{k: img[k] for k in ("image_id", "stem", "group", "sha256", "size", "project", "program", "tier",
-                                   "lane", "compiler", "profile")} for img in planned["images"]]
-    document = {
-        "format": DATASET_FORMAT,
-        "stage": args.stage,
-        "parameters": params,
+
+
+def dataset_document(args, index, planned, counts, stats, coverage, shards, budget, composition) -> dict[str, Any]:
+    """dataset.json before ``encodings.finish_fresh`` adds the fresh-encodings parts."""
+    image_keys = ("image_id", "stem", "group", "sha256", "size", "project", "program", "tier", "lane",
+                  "compiler", "profile")
+    return {
+        "format": DATASET_FORMAT, "stage": args.stage, "parameters": _parameters(args),
         "source": {"index_format": index["format"], "scrambler_rev": None, "corpus_sha256": index["corpus_sha256"]},
-        "record_format": record_format(args.window_bytes, args.max_chunks),
+        "record_format": {name: {"dtype": np.dtype(dtype).name, "shape": list(shape)}
+                          for name, (dtype, shape) in RECORD_FIELDS(WINDOW_BYTES, args.max_chunks).items()},
         "labels": label_enums(),
-        "images": images,
-        "encodings": encodings,
-        "splits": planned["splits"],
-        "holdout_sets": planned["holdout_sets"],
-        "holdout_fingerprint": planned["holdout_fingerprint"],
-        "train_side": planned["train_side"],
+        "images": [{k: img[k] for k in image_keys} for img in planned["images"]],
+        "encodings": [{k: v for k, v in e.items() if k != "images"} | {"image_count": len(e["images"])}
+                      for e in planned["encodings"]],
+        "splits": planned["splits"], "holdout_sets": planned["holdout_sets"],
+        "holdout_fingerprint": planned["holdout_fingerprint"], "train_side": planned["train_side"],
         "disjoint_from": [],
-        "identity_lane_sharing": {
-            "share_identity": args.share_identity,
-            "in_train_side": IDENTITY_SEED in planned["train_side"]["seeds"],
-            "shared_with": [],
-            "notes": ("With --share-identity the identity lane (seed -1, L0, the one real encoding) may "
-                      "be in the train side of this dataset and of --disjoint-from datasets also built "
-                      "with the flag, so both may hold the same real RV32IMC windows; shared_with lists "
-                      "the datasets checked here that do. Scrambled seeds, their language_ids and the "
-                      "hold-out sets are checked as without the flag. A dataset built earlier with the "
-                      "flag records share_identity only; its partners are named by the later run."),
-        },
-        "counts": counts,
-        "ordering": ("Records are written in (encoding dir, image stem, sampling) order, not shuffled; "
-                     "loaders should shuffle across shards."),
-        "shards": shards,
-        "skipped": stats,
-        "skipped_encodings": [],
-        "dedup": planned["dedup"],
-        "skipped_notes": (
-            "Window-sampling counters count rejected draws; duplicate_language_id counts (encoding, "
-            "image) pairs dropped because an encoding with the same language_id (same ISA, so "
-            "identical bytes and labels) already covers the image; the lowest scrambler level is "
-            "kept. skipped_encodings lists each affected directory. quarantined_group counts "
-            "(encoding, image) pairs of quarantined groups; dedup_cross_project and dedup_common count "
-            "windows skipped by the deduplication share test (see dedup). not_train_seed and "
-            "not_emitted count (encoding, image) pairs left out by --train-seeds and --emit; "
-            "fill_rejected counts packed windows sample_disjoint rejected in its fill phase."),
-        "composition": composition["cells"],
-        "windows_by_compiler": composition["compiler"],
-        "windows_by_profile": composition["profile"],
-        "composition_notes": (
-            "composition[split][tier][project][level] over the tasks of that cell: windows, "
-            "eligible_bytes (code bytes outside excluded ranges, excluded-origin regions and "
-            "deduplicated intervals; a train/seen task counts in both train and seen) and coverage "
-            "= windows x window_bytes / eligible_bytes (windows may also hold non-code and some "
-            "excluded-origin bytes, so coverage is not bounded by 1; in flat and stride modes "
-            "windows overlap). Tier 'untiered' = images without corpus.tier."),
+        "identity_lane_sharing": {"share_identity": args.share_identity, "shared_with": [],
+                                  "in_train_side": IDENTITY_SEED in planned["train_side"]["seeds"],
+                                  "notes": SHARING_NOTES},
+        "counts": counts, "ordering": ORDERING, "shards": shards, "skipped": stats, "skipped_encodings": [],
+        "dedup": planned["dedup"], "skipped_notes": SKIPPED_NOTES,
+        "composition": composition["cells"], "windows_by_compiler": composition["compiler"],
+        "windows_by_profile": composition["profile"], "composition_notes": COMPOSITION_NOTES,
         "ladder_coverage": {"rungs": LADDER_RUNGS, "limits": LADDER_LIMITS, "observed": coverage},
+        "weights": budget["weights"], "quotas": budget["quotas"], "shortfall": budget["shortfall"],
+        "warnings": budget["warnings"], "level_shares": budget["level_shares"], "budget_notes": budget["notes"],
     }
-    document.update({"weights": budget["weights"], "quotas": budget["quotas"],
-                     "shortfall": budget["shortfall"], "warnings": budget["warnings"],
-                     "level_shares": budget["level_shares"], "budget_notes": budget["notes"]})
-    return document
