@@ -1,4 +1,5 @@
-"""The training loop for both stages. They differ only in data, objective, eval and final file."""
+"""The training loop for both stages (they differ in data, objective, eval and final file).
+Exit: 0 done, 2 usage, 3 stopped by a signal after a checkpoint, 4 non-finite."""
 from __future__ import annotations
 
 import argparse
@@ -25,7 +26,7 @@ from vit.optim import (CLIP_NORM, load_optimizer_state, lr_factor, make_optimize
                        set_lr)
 
 from . import checkpoint as ck
-from .config import MUON_ARGS, UsageError, describe_device, jsonable
+from .config import MUON_ARGS, UsageError, describe_device, jsonable, parse_args, stamp_run
 from .evaluate import autocast, evaluate_stage_a, evaluate_stage_b, seed_of, stage_a_monitor
 
 EXIT_OK, EXIT_USAGE, EXIT_STOPPED, EXIT_NONFINITE = 0, 2, 3, 4
@@ -355,3 +356,14 @@ def run(args: argparse.Namespace) -> int:
     print(f"done: {step} steps in {clock(elapsed())}; final checkpoint {ck.checkpoint_path(args.out, step)}, "
           f"weights {final}, best {best:.4f} at step {best_step} ({args.out / 'best.pt'})", flush=True)
     return EXIT_OK
+
+
+def main(argv=None) -> int:
+    try:
+        argv = list(sys.argv[1:] if argv is None else argv)
+        args = parse_args(argv)
+        log(f"provenance: {stamp_run(args, argv)}")
+        return run(args)
+    except UsageError as exc:
+        log(f"error: {exc}")
+        return EXIT_USAGE

@@ -11,7 +11,7 @@ Everything the training corpus is made from, in one place. The compiled images a
 | `images.sha256` | sha256 of every image the datasets were built from (19,610 `.bin` files). `make_combined.sh` never rewrites it. |
 | `heldout_projects.txt` | The 9 projects held out for eval (bzip2, fatfs, http-parser, libyaml, lzfse, monocypher, mujs, multimon-ng, wren). |
 | `splits/` | `heldout_seeds.txt` (seeds no training encoding may use), `stage-b-extra.heldout-groups` (the 49 held-out program groups used by the stage-b-extra and cosine200k datasets), plus older lists: the base part's 6 held-out projects and the template-seed lists of the retired template trees. |
-| `records/` | Each part's original records: rendered `SOURCES.md`, image hashes, the base handoff notes and environment, download lists, the additions' manifest generator, toolchain versions and hashes, and the 2026-11-24 provenance notes. |
+| `records/` | Each part's original records: rendered `SOURCES.md`, image hashes, the base handoff notes and environment, download lists, the additions' manifest generator (`records/additions/make_manifest.py`, removed after ae6885b; see git history), toolchain versions and hashes, and the 2026-11-24 provenance notes. |
 | `_sources/` | Downloaded archives (`downloads/`) and extracted sources (`src/`). Not in git. The base part's archives were never on this machine: the first full build downloads them from the pinned URLs. |
 
 ## Rebuilding

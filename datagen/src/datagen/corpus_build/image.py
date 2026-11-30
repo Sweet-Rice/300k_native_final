@@ -1,12 +1,17 @@
-"""Building one image: compile, link (with allow_undefined tracing), ingest, cross-check, sidecar."""
+"""Fetch and extract pinned archives; compile, link, ingest and cross-check one image."""
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import shutil
 import subprocess
 import sys
+import tarfile
+import urllib.request
+import zipfile
 from pathlib import Path
+
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
@@ -15,9 +20,114 @@ from datagen.corpus.elf import (
 )
 from datagen.scrambler import analyze_image, load_code_map
 
-from .common import EXPORTER, ISAS, LDFLAGS, MAX_CARVE_FRACTION, NOLIBC_LDFLAGS
-from .fetch import sha256_file
-from .profiles import TOOLCHAIN_ROOT, toolchain_root
+REPO = Path(__file__).resolve().parents[3]  # datagen/
+ROOT = REPO.parent
+EXPORTER = REPO / "scripts/export_sidecar.py"
+ISAS = {"rv32imc": ["-march=rv32imc", "-mabi=ilp32"], "rv32i": ["-march=rv32i", "-mabi=ilp32"]}
+OPTS = ("O0", "O1", "O2", "O3", "Os", "Oz")
+LDFLAGS = ["--specs=nosys.specs", "-Wl,--no-relax,--emit-relocs"]
+NOLIBC_LDFLAGS = ["-nostdlib", "-Wl,--no-relax,--emit-relocs"]
+MAX_CARVE_FRACTION = 0.02
+CUTOFF = "2022-06-01"
+TIERS = ("pretraining", "purposeful")
+PLAIN_PROFILE = "gcc-base"  # images without a profile suffix
+TOOLCHAIN_ROOT = "<toolchain>"  # cflags placeholder for the GNU toolchain root
+RECORD_KEYS = ("image", "project", "program", "group", "tier", "related", "program_related", "isa", "opt",
+               "lane", "profile", "compiler")
+
+
+class InputError(Exception):
+    """Bad manifest, profiles, selection or archive (exit 2)."""
+
+
+class BuildError(Exception):
+    pass
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch(p: dict, work: Path) -> Path:
+    """The project's archive under <work>/downloads, downloaded if missing and sha256-checked."""
+    dest = work / "downloads" / p["name"] / p["archive"]
+    if dest.exists():
+        if sha256_file(dest) == p["sha256"]:
+            return dest
+        dest.unlink()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    print(f"[fetch] {p['name']}: {p['url']}", flush=True)
+    req = urllib.request.Request(p["url"], headers={"User-Agent": "corpus-build/1"})
+    with urllib.request.urlopen(req, timeout=120) as resp, part.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    digest = sha256_file(part)
+    if digest != p["sha256"]:
+        part.unlink()
+        raise InputError(f"sha256 mismatch for {p['name']}: got {digest}, manifest {p['sha256']}")
+    part.rename(dest)
+    return dest
+
+
+def extract(p: dict, archive: Path, work: Path) -> Path:
+    """Extract (untrusted: no symlinks or escapes) into <work>/src/<name>/; returns the project root."""
+    dest, stamp = work / "src" / p["name"], work / "src" / f"{p['name']}.extracted"
+    root = dest / p["root"]
+    if stamp.exists() and stamp.read_text().strip() == p["sha256"] and root.is_dir():
+        return root
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            base = dest.resolve()
+            for info in zf.infolist():
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise InputError(f"{archive.name}: symlink member {info.filename} refused")
+                target = (dest / info.filename).resolve()
+                if target != base and base not in target.parents:
+                    raise InputError(f"{archive.name}: member escapes extraction dir: {info.filename}")
+                zf.extract(info, dest)
+    else:
+        with tarfile.open(archive) as tf:
+            tf.extractall(dest, filter="data")
+    if not root.is_dir():
+        raise InputError(f"{p['name']}: archive has no top directory {p['root']!r}")
+    stamp.write_text(p["sha256"] + "\n")
+    return root
+
+
+def expand(root: Path, patterns: list[str]) -> list[str]:
+    """Root-relative regular files matching the globs, sorted per glob, deduplicated."""
+    out: list[str] = []
+    for pattern in patterns:
+        matches = sorted(glob.glob(pattern, root_dir=root))
+        if not matches:
+            raise InputError(f"source glob matched nothing: {pattern}")
+        for rel in matches:
+            resolved = (root / rel).resolve()
+            if root.resolve() not in resolved.parents or not resolved.is_file():
+                raise InputError(f"source {rel} is not a regular file inside the project")
+            if rel not in out:
+                out.append(rel)
+    return out
+
+
+def program_sources(root: Path, prog: dict) -> list[str]:
+    """A program's sources minus its excludes (each must remove something)."""
+    sources = expand(root, prog["sources"])
+    for pattern in prog.get("exclude", []):
+        removed = set(glob.glob(pattern, root_dir=root)) & set(sources)
+        if not removed:
+            raise InputError(f"program {prog['name']}: exclude glob matched none of its sources: {pattern}")
+        sources = [s for s in sources if s not in removed]
+    if not sources:
+        raise InputError(f"program {prog['name']}: exclude removed every source")
+    return sources
 
 
 def object_name(rel: str) -> str:
@@ -25,7 +135,6 @@ def object_name(rel: str) -> str:
 
 
 def run(cmd: list[str], cwd: Path, log) -> str:
-    """Run ``cmd``, appending its combined output to ``log``; returns that output."""
     log.write("$ " + " ".join(cmd) + "\n")
     log.flush()
     proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -36,61 +145,18 @@ def run(cmd: list[str], cwd: Path, log) -> str:
     return proc.stdout
 
 
-class BuildError(Exception):
-    pass
-
-
 def compile_flags(job: dict) -> list[str]:
-    """Compile flags as recorded (``<toolchain>`` unexpanded; see ``expand_flags``)."""
-    flags = [*ISAS[job["isa"]], *job["cflags"]]
-    if job["lane"] == "nolibc":
-        flags += job["nolibc_cflags"]
-    flags += [f"-{job['opt']}", f"-std={job['cstd']}"]
-    flags += [f"-D{d}" for d in job["defines"]]
-    flags += [f"-I{d}" for d in job["include_dirs"]]
-    return flags
+    """Compile flags as recorded (<toolchain> unexpanded)."""
+    flags = [*ISAS[job["isa"]], *job["cflags"], *(job["nolibc_cflags"] if job["lane"] == "nolibc" else [])]
+    return (flags + [f"-{job['opt']}", f"-std={job['cstd']}"] + [f"-D{d}" for d in job["defines"]]
+            + [f"-I{d}" for d in job["include_dirs"]])
 
 
 def link_flags(job: dict) -> list[str]:
-    """Link flags after the object list (also used to render SOURCES.md)."""
     if job["lane"] == "nolibc":
         return list(NOLIBC_LDFLAGS)
-    flags = list(LDFLAGS)
-    if job["link"] == "library":
-        flags.insert(0, "-nostartfiles")
-    flags += [f"-Wl,--defsym={sym}=0" for sym in job.get("allow_undefined", [])]
-    flags += [f"-l{lib}" for lib in job.get("libs", [])]
-    return flags
-
-
-def overridden_definitions(link_output: str, symbols: list[str]) -> list[tuple[str, str]]:
-    """``(symbol, object)`` for each ``ld -y`` "definition of" line naming a bound symbol.
-
-    GNU ld lets ``--defsym=<sym>=0`` silently override a real definition, so calls that
-    would reach that definition jump to address 0 instead; such an image must not be built.
-    """
-    wanted = set(symbols)
-    found = []
-    for line in link_output.splitlines():
-        head, sep, sym = line.rstrip().rpartition(": definition of ")
-        if sep and sym in wanted:
-            found.append((sym, head.rsplit(": ", 1)[-1]))
-    return found
-
-
-RECORD_KEYS = ("image", "project", "program", "group", "tier", "related", "program_related", "isa", "opt", "lane",
-               "profile", "compiler")
-
-
-def source_entries(job: dict) -> list[dict]:
-    """``{object, path, sha256, role}`` for every source compiled into the image.
-
-    ``object`` is the object file name the link sees, which is also the label
-    ``datagen.corpus.elf`` writes into ``regions[].object`` for that file's code.
-    """
-    root = Path(job["root"])
-    return [{"object": object_name(rel), "path": rel, "sha256": sha256_file(root / rel), "role": role}
-            for rel, role in zip(job["sources"], job["roles"])]
+    return ((["-nostartfiles"] if job["link"] == "library" else []) + LDFLAGS
+            + [f"-Wl,--defsym={s}=0" for s in job["allow_undefined"]] + [f"-l{lib}" for lib in job["libs"]])
 
 
 def project_functions(elf: Path, mapfile: Path, project_objects: set[str]) -> list[str]:
@@ -101,24 +167,18 @@ def project_functions(elf: Path, mapfile: Path, project_objects: set[str]) -> li
     names = set()
     with elf.open("rb") as stream:
         for sec in ELFFile(stream).iter_sections():
-            if not isinstance(sec, SymbolTableSection) or sec.name != ".symtab":
-                continue
-            for sym in sec.iter_symbols():
-                info = sym["st_info"]
-                if (info["type"] != "STT_FUNC" or info["bind"] not in ("STB_GLOBAL", "STB_WEAK")
-                        or sym["st_shndx"] in ("SHN_UNDEF", "SHN_ABS")):
-                    continue
-                if any(a <= sym["st_value"] < b for a, b in spans):
-                    names.add(sym.name)
+            if isinstance(sec, SymbolTableSection) and sec.name == ".symtab":
+                for sym in sec.iter_symbols():
+                    info = sym["st_info"]
+                    if (info["type"] == "STT_FUNC" and info["bind"] in ("STB_GLOBAL", "STB_WEAK")
+                            and sym["st_shndx"] not in ("SHN_UNDEF", "SHN_ABS")
+                            and any(a <= sym["st_value"] < b for a, b in spans)):
+                        names.add(sym.name)
     return sorted(names)
 
 
 def build_image(job: dict) -> dict:
-    """Compile, link and ingest one (program, lane, isa, opt, profile) image; returns its record.
-
-    Compiles with the profile's compiler (``job["cc"]``); links with the GNU toolchain driver
-    ``<prefix>gcc`` and cross-checks with ``<prefix>objdump``.
-    """
+    """Compile with job["cc"], link with <prefix>gcc, ingest, check against objdump; returns the record."""
     name, out, objdir = job["image"], Path(job["out"]), Path(job["objdir"])
     record = {k: job[k] for k in RECORD_KEYS}
     record.update(status="failed", reason=None)
@@ -129,11 +189,13 @@ def build_image(job: dict) -> dict:
     objdir.mkdir(parents=True)
     record["compile_flags"] = compile_flags(job)
     record["link_flags"] = link_flags(job) + ["-Wl,-Map=<image>.map"]
-    record["sources"] = source_entries(job)
+    root = Path(job["root"])
+    record["sources"] = [{"object": object_name(rel), "path": rel, "sha256": sha256_file(root / rel), "role": role}
+                         for rel, role in zip(job["sources"], job["roles"])]
     elf, mapfile = objdir / f"{name}.elf", objdir / f"{name}.map"
     try:
-        project_objects = set(_compile_and_link(job, objdir, elf, mapfile))
-        result = ingest_elf(elf, mapfile, lambda o: o in project_objects, max_carve_fraction=MAX_CARVE_FRACTION)
+        objects = set(_compile_and_link(job, objdir, elf, mapfile))
+        result = ingest_elf(elf, mapfile, lambda o: o in objects, max_carve_fraction=MAX_CARVE_FRACTION)
     except BuildError as exc:
         record["reason"] = str(exc)
         return record
@@ -149,88 +211,69 @@ def build_image(job: dict) -> dict:
         record.update(status="rejected", reason=f"objdump cross-check failed: {len(ours)} vs {len(theirs)} "
                                                 f"instructions, first difference at index {first}")
         return record
+    corpus = {k: job[k] for k in ("group", "project", "program", "tier", "lane", "related", "program_related",
+                                  "isa", "opt", "profile", "compiler")}
+    corpus.update(randomize_ok=False, sources=record["sources"], provenance={
+        "tag": job["tag"], "flags": record["compile_flags"] + record["link_flags"],
+        "compiler": job["compiler_version"], "toolchain": job["toolchain"]})
     try:
-        meta = _sidecar(job, record, result, elf)
+        meta = sidecar(result, corpus)
+        if job["lane"] == "nolibc":
+            meta = randomized_sidecar(elf, result, meta)
     except ValueError as exc:
         record.update(status="rejected", reason=f"exporter: {exc}")
         return record
-    _write_outputs(job, result, meta)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{name}.bin").write_bytes(result.data)
+    (out / f"{name}.ranges.json").write_text(json.dumps(meta, indent=1) + "\n")
+    written = load_code_map(out / f"{name}.ranges.json")  # the scrambler must accept what was written
+    if len(analyze_image(result.data, written, level=0).instructions) != len(ours):
+        raise RuntimeError(f"{name}: written sidecar disagrees with ingest")
     record.update(
-        status="ok", reason=None,
-        image_bytes=len(result.data), base_address=result.base_address,
+        status="ok", reason=None, image_bytes=len(result.data), base_address=result.base_address,
         code_bytes=result.code_bytes, candidate_bytes=result.candidate_bytes,
-        project_code_bytes=result.origin_bytes(PROJECT),
-        toolchain_code_bytes=result.origin_bytes(TOOLCHAIN),
+        project_code_bytes=result.origin_bytes(PROJECT), toolchain_code_bytes=result.origin_bytes(TOOLCHAIN),
         instructions=len(ours), objdump_instructions=len(theirs),
         carves=[{"start": c.start, "end": c.end, "object": c.object, "origin": c.origin,
                  "symbol": c.symbol, "reason": c.reason} for c in result.carves],
-        randomize_ok=meta["corpus"]["randomize_ok"],
-        bin_sha256=hashlib.sha256(result.data).hexdigest(),
-        project_functions=project_functions(elf, mapfile, project_objects),
-    )
+        randomize_ok=meta["corpus"]["randomize_ok"], bin_sha256=hashlib.sha256(result.data).hexdigest(),
+        project_functions=project_functions(elf, mapfile, objects))
     return record
 
 
 def _compile_and_link(job: dict, objdir: Path, elf: Path, mapfile: Path) -> list[str]:
-    """Compile every source into ``objdir`` and link ``elf``; returns the object names."""
-    root_dir = toolchain_root(job["prefix"])
-    cc_flags = [f.replace(TOOLCHAIN_ROOT, root_dir) for f in compile_flags(job)]
+    """Compile every source and link; refuse a --defsym=0 that overrides a real definition."""
+    tc_root = str(Path(job["prefix"]).parent.parent)
+    cc_flags = [f.replace(TOOLCHAIN_ROOT, tc_root) for f in compile_flags(job)]
+    objects = [object_name(rel) for rel in job["sources"]]
     with (objdir / "build.log").open("w") as log:
-        objects = [object_name(rel) for rel in job["sources"]]
         for rel, obj in zip(job["sources"], objects):
             run([job["cc"], *cc_flags, "-c", rel, "-o", str(objdir / obj)], Path(job["root"]), log)
-        # Symbols the link binds to address 0 (ordinary lane only). ``ld -y`` reports every input
-        # object that defines one; diagnostics only, the flags are not recorded.
-        bound = [] if job["lane"] == "nolibc" else list(job.get("allow_undefined", []))
+        bound = [] if job["lane"] == "nolibc" else job["allow_undefined"]
         link_output = run([job["prefix"] + "gcc", *ISAS[job["isa"]], f"-{job['opt']}",
                            *(f"-Wl,-y,{sym}" for sym in bound), *objects, *link_flags(job),
                            f"-Wl,-Map={mapfile.name}", "-o", elf.name], objdir, log)
-    overridden = overridden_definitions(link_output, bound)
+    overridden = []  # ld -y "definition of <sym>" lines
+    for line in link_output.splitlines():
+        head, sep, sym = line.rstrip().rpartition(": definition of ")
+        if sep and sym in bound:
+            overridden.append(f"{sym} in {head.rsplit(': ', 1)[-1]}")
     if overridden:
         raise BuildError("allow_undefined symbol defined by a linked object, so --defsym=0 "
-                         "would override the real definition: "
-                         + ", ".join(f"{sym} in {obj}" for sym, obj in overridden))
+                         "would override the real definition: " + ", ".join(overridden))
     return objects
 
 
-def _sidecar(job: dict, record: dict, result, elf: Path) -> dict:
-    """The image's sidecar: ours, or the exporter's plus our ``corpus`` key for -nolibc."""
-    corpus = {
-        "group": job["group"], "project": job["project"], "program": job["program"],
-        "tier": job["tier"], "lane": job["lane"], "related": job["related"],
-        "program_related": job["program_related"],
-        "isa": job["isa"], "opt": job["opt"], "profile": job["profile"], "compiler": job["compiler"],
-        "randomize_ok": False, "sources": record["sources"],
-        "provenance": {"tag": job["tag"], "flags": record["compile_flags"] + record["link_flags"],
-                       "compiler": job["compiler_version"], "toolchain": job["toolchain"]},
-    }
-    meta = sidecar(result, corpus)
-    return randomized_sidecar(elf, result, meta) if job["lane"] == "nolibc" else meta
-
-
-def _write_outputs(job: dict, result, meta: dict) -> None:
-    out, name = Path(job["out"]), job["image"]
-    out.mkdir(parents=True, exist_ok=True)
-    (out / f"{name}.bin").write_bytes(result.data)
-    (out / f"{name}.ranges.json").write_text(json.dumps(meta, indent=1) + "\n")
-    # The scrambler must accept exactly what was written.
-    written = load_code_map(out / f"{name}.ranges.json")
-    if len(analyze_image(result.data, written, level=0).instructions) != len(result.instruction_offsets):
-        raise RuntimeError(f"{name}: written sidecar disagrees with ingest")
-
-
 def randomized_sidecar(elf: Path, result, meta: dict) -> dict:
-    """Run the scrambler's reference exporter on ``elf``; return its sidecar plus our key."""
+    """The reference exporter's sidecar for ``elf`` plus our ``corpus`` key (randomize_ok)."""
     proc = subprocess.run([sys.executable, str(EXPORTER), str(elf)], capture_output=True, text=True)
     if proc.returncode:
         raise ValueError(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else "exporter failed")
     exported = json.loads(elf.with_suffix(".ranges.json").read_text())
     if elf.with_suffix(".bin").read_bytes() != result.data:
         raise ValueError("exporter image differs from ingest image")
-    ranges = [tuple(r) for r in exported["code_ranges"]]
-    if ranges != [tuple(r) for r in result.code_ranges] or result.carves:
+    if [tuple(r) for r in exported["code_ranges"]] != [tuple(r) for r in result.code_ranges] or result.carves:
         raise ValueError("exporter code ranges (whole executable sections) differ from validated ranges")
-    exported.pop("provenance", None)  # carries the ELF file name only; ours is under corpus
-    corpus = dict(meta["corpus"], randomize_ok=True)
-    exported["corpus"] = corpus
+    exported.pop("provenance", None)  # only the ELF file name; ours is under corpus
+    exported["corpus"] = dict(meta["corpus"], randomize_ok=True)
     return exported

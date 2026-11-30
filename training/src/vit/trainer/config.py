@@ -1,19 +1,26 @@
-"""Command-line arguments of the trainer."""
+"""Trainer arguments and the provenance stamp each start or resume writes."""
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
+import json
 import os
+import platform
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Sequence
 
 import torch
 
-from vit.data.loading import expand_segments, resolve_data_dir  # noqa: F401  (launcher imports it here)
+from vit.data.loading import expand_segments, resolve_data_dir
 from vit.data.sampling import parse_mix
 from vit.optim import SCHEDULES
 
 AOTRITON_ENV = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
 MUON_ARGS = ("muon_lr", "muon_momentum", "muon_wd", "muon_lr_adjust", "muon_qkv")
+REPO = Path(__file__).resolve().parents[4]
 
 
 class UsageError(Exception):
@@ -21,52 +28,47 @@ class UsageError(Exception):
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="train_encoder.py", description="Train the ViT encoder.")
-    p.add_argument("--stage", required=True, choices=("A", "B"),
-                   help="A: masked-patch pretraining; B: supervised fields, lengths and classes")
-    p.add_argument("--data", action="append", required=True, metavar="DIR[,DIR...]",
-                   help="dataset dirs (or a folder of segments); Stage A takes one")
-    p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--steps", type=int, required=True)
-    p.add_argument("--lr", type=float, required=True, help="AdamW peak rate")
-    p.add_argument("--muon-lr", type=float, required=True, help="Muon peak rate")
-    p.add_argument("--muon-momentum", type=float, default=0.95)
-    p.add_argument("--muon-wd", type=float, default=0.1)
-    p.add_argument("--warmup", type=int, help="warmup steps (default: Stage A 1000, Stage B 500)")
-    p.add_argument("--schedule", choices=sorted(SCHEDULES), default="cosine")
-    p.add_argument("--decay-frac", type=float, default=0.1, help="wsd: share of steps in the final decay")
-    p.add_argument("--decay-steps", type=int, help="wsd: decay length in steps (overrides --decay-frac)")
-    p.add_argument("--final-ratio", type=float, default=0.1, help="rate at the last step / peak")
-    p.add_argument("--shares", default="10,20,20,25,25", metavar="L0,..,L4 | STEP:L0,..,L4;...",
-                   help="level shares, fixed or by absolute step, e.g. '0:50,50,0,0,0;2000:10,40,50,0,0'")
-    p.add_argument("--batch", type=int, default=64)
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    p.add_argument("--threads", type=int, default=8)
-    p.add_argument("--compile", action="store_true", help="torch.compile the encoder for training steps")
-    p.add_argument("--log-every", type=int, default=100)
-    p.add_argument("--eval-every", type=int, default=2000)
-    p.add_argument("--eval-workers", type=int, default=8, help="processes scoring eval batches (0: none)")
-    p.add_argument("--ckpt-every", type=int, default=2000)
-    p.add_argument("--keep", type=int, default=3, help="step checkpoints kept (plus best.pt)")
-    p.add_argument("--eval-at-start", action=argparse.BooleanOptionalAction, default=True)
-    p.add_argument("--resume", metavar="PATH|auto")
-    p.add_argument("--encoder", type=Path, help="Stage A encoder.pt to start from (heads fresh)")
-    p.add_argument("--init-model", type=Path, help="Stage B model.pt to start from (optimizer fresh)")
-    p.add_argument("--eval-data", type=Path)
-    p.add_argument("--eval-splits", nargs="+", default=["heldout_encodings"])
-    p.add_argument("--cache-root", type=Path, default=Path("runs/cache"),
-                   help="label caches, one per dataset: DIR/<dataset name>")
-    # Accepted for old scripts; each has one value.
-    p.add_argument("--optimizer", choices=("muon",), default="muon")
-    p.add_argument("--sampling", choices=("shuffle",), default="shuffle")
-    p.add_argument("--attention", choices=("sdpa",), default="sdpa")
+    p = argparse.ArgumentParser(prog="train_encoder.py", description="Train the ViT encoder (Stage A or B).")
+    add = p.add_argument
+    add("--stage", required=True, choices=("A", "B"))
+    add("--data", action="append", required=True, help="dataset dirs (comma list or repeated; segment folders ok)")
+    add("--out", type=Path, required=True)
+    add("--steps", type=int, required=True)
+    add("--lr", type=float, required=True, help="AdamW peak")
+    add("--muon-lr", type=float, required=True, help="Muon peak")
+    add("--muon-momentum", type=float, default=0.95)
+    add("--muon-wd", type=float, default=0.1)
+    add("--warmup", type=int, help="default: Stage A 1000, Stage B 500")
+    add("--schedule", choices=sorted(SCHEDULES), default="cosine")
+    add("--decay-frac", type=float, default=0.1, help="wsd: share of steps in the final decay")
+    add("--decay-steps", type=int, help="wsd: decay steps (overrides --decay-frac)")
+    add("--final-ratio", type=float, default=0.1, help="rate at the last step / peak")
+    add("--shares", default="10,20,20,25,25", help="L0..L4 shares, or 'STEP:L0,..,L4;STEP:...' by absolute step")
+    add("--batch", type=int, default=64)
+    add("--seed", type=int, default=0)
+    add("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    add("--threads", type=int, default=8)
+    add("--compile", action="store_true")
+    add("--log-every", type=int, default=100)
+    add("--eval-every", type=int, default=2000)
+    add("--eval-workers", type=int, default=8, help="processes scoring eval batches (0: none)")
+    add("--ckpt-every", type=int, default=2000)
+    add("--keep", type=int, default=3, help="step checkpoints kept (plus best.pt)")
+    add("--eval-at-start", action=argparse.BooleanOptionalAction, default=True)
+    add("--resume", metavar="PATH|auto")
+    add("--encoder", type=Path, help="Stage A encoder.pt to start from (heads fresh)")
+    add("--init-model", type=Path, help="Stage B model.pt to start from (optimizer fresh)")
+    add("--eval-data", type=Path)
+    add("--eval-splits", nargs="+", default=["heldout_encodings"])
+    add("--cache-root", type=Path, default=Path("runs/cache"), help="label caches: DIR/<dataset name>")
+    add("--optimizer", choices=("muon",), default="muon")      # accepted for old scripts
+    add("--sampling", choices=("shuffle",), default="shuffle")
+    add("--attention", choices=("sdpa",), default="sdpa")
     args = p.parse_args(argv)
     args.muon_lr_adjust, args.muon_qkv = "original", "split"
     if args.warmup is None:
         args.warmup = 1000 if args.stage == "A" else 500
     args.monitor_split, args.monitor_per_level, args.eval_thresholds = "seen", 2000, [1.0, 1.5]
-
     try:
         args.mix = parse_mix(args.shares)
     except ValueError as exc:
@@ -121,7 +123,40 @@ def describe_device(device: torch.device) -> str:
     text = f"device {device} ({torch.cuda.get_device_name(device)})"
     if torch.version.hip:
         val = os.environ.get(AOTRITON_ENV)
-        text += (f"; ROCm {torch.version.hip}; {AOTRITON_ENV}={val}" if val else
-                 f"; ROCm {torch.version.hip}; {AOTRITON_ENV} is NOT set, so attention materializes "
-                 "the score matrix")
+        text += f"; ROCm {torch.version.hip}; {AOTRITON_ENV}=" + (val or "unset: attention materializes the scores")
     return text
+
+
+def _git(*args: str) -> str:
+    try:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def stamp_run(args: Any, argv: Sequence[str]) -> Path:
+    """<out>/provenance/<UTC>.json (command, commit, dataset.json hashes, versions) and <UTC>.diff."""
+    stamp_dir = Path(args.out) / "provenance"
+    stamp_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    diff = _git("diff", "HEAD", "--binary")
+    datasets = [Path(d) for d in args.datasets] + ([Path(args.eval_data)] if args.eval_data else [])
+    record = {
+        "time_utc": now, "argv": [sys.executable, *sys.argv[:1], *argv],
+        "git": {"commit": _git("rev-parse", "HEAD").strip(),
+                "uncommitted": _git("status", "--porcelain", "--untracked-files=no").splitlines(),
+                "diff_file": f"{now}.diff" if diff else None},
+        "datasets": {str(d): _sha256(d / "dataset.json") for d in datasets},
+        "python": platform.python_version(), "torch": torch.__version__, "host": platform.node(),
+    }
+    (stamp_dir / f"{now}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if diff:
+        (stamp_dir / f"{now}.diff").write_text(diff, encoding="utf-8")
+    return stamp_dir / f"{now}.json"

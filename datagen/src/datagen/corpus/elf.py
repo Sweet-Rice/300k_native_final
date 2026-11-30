@@ -1,18 +1,10 @@
 """ELF32/RISC-V ingest for the ordinary corpus lane: flat image, code ranges, origins.
 
-Input is a static, unstripped RV32 ELF plus its GNU ld map file; output is a flat ``.bin`` with
-``code_ranges``/``base_address`` for the scrambler and the sidecar's ``corpus`` metadata.
-
-Image: every allocated section at ``address - base`` (``base`` = lowest allocated address); gaps
-and NOBITS sections (trailing ones too) are zero bytes, as in the scrambler's reference exporter.
-
-Code ranges: input sections the map places in executable output sections (linker fill is never
-code), minus ``$d`` mapping-symbol data spans. Each is decoded linearly with the scrambler's
-source decoder; a failing instruction carves out its enclosing sized function (clipped to the
-input section), else the whole input section. Carve-outs become ``excluded_ranges``; the image
-is rejected when they exceed ``max_carve_fraction`` of the candidate bytes.
-
-All offsets are half-open file offsets into the flat image.
+Input is a static, unstripped RV32 ELF and its GNU ld map. The image holds every allocated
+section at ``address - base`` (gaps and NOBITS are zeros). Code is the input sections the map
+places in executable output sections, minus ``$d`` data spans, decoded linearly; an undecodable
+instruction carves out its sized function (clipped to the input section), else the rest of the
+section. Offsets are half-open file offsets into the flat image.
 """
 from __future__ import annotations
 
@@ -32,24 +24,7 @@ TOOLCHAIN = "toolchain-lib"
 
 
 @dataclass(frozen=True)
-class AllocSection:
-    address: int
-    size: int
-    nobits: bool
-    executable: bool
-
-
-@dataclass(frozen=True)
-class FlatImage:
-    data: bytes
-    base_address: int
-    sections: tuple[AllocSection, ...]
-
-
-@dataclass(frozen=True)
 class InputSection:
-    """One input section placed by the linker (from the map file)."""
-
     output_section: str
     name: str
     address: int
@@ -90,32 +65,23 @@ class IngestResult:
         return sum(r["end"] - r["start"] for r in self.regions if r["origin"] == origin)
 
 
-# --------------------------------------------------------------------------- flatten
-
-def _open_elf(stream) -> ELFFile:
-    elf = ELFFile(stream)
-    if elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_RISCV":
-        raise ValueError("expected a little-endian RISC-V ELF32 file")
-    if elf["e_type"] != "ET_EXEC":
-        raise ValueError("expected a statically linked executable (ET_EXEC)")
-    return elf
-
-
-def flatten_elf(elf_path: str | Path) -> FlatImage:
-    """Flatten allocated sections by address; gaps and NOBITS become zero bytes."""
+def _read_elf(elf_path: str | Path):
+    """(image, base, executable (address, size, nobits) sections, symbols or None if stripped)."""
     with open(elf_path, "rb") as stream:
-        elf = _open_elf(stream)
-        alloc = [s for s in elf.iter_sections() if s["sh_flags"] & 0x2 and s["sh_size"]]
+        elf = ELFFile(stream)
+        if elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_RISCV":
+            raise ValueError("expected a little-endian RISC-V ELF32 file")
+        if elf["e_type"] != "ET_EXEC":
+            raise ValueError("expected a statically linked executable (ET_EXEC)")
+        alloc = sorted((s for s in elf.iter_sections() if s["sh_flags"] & 0x2 and s["sh_size"]),
+                       key=lambda s: s["sh_addr"])
         if not alloc:
             raise ValueError("no allocated sections")
-        alloc.sort(key=lambda s: s["sh_addr"])
         base = alloc[0]["sh_addr"]
         limit = max(s["sh_addr"] + s["sh_size"] for s in alloc)
         if limit > 1 << 32:
             raise ValueError("image exceeds the RV32 address space")
-        image = bytearray(limit - base)
-        sections = []
-        cursor = base
+        image, executable, cursor = bytearray(limit - base), [], base
         for s in alloc:
             addr, size = s["sh_addr"], s["sh_size"]
             if addr < cursor:
@@ -126,12 +92,25 @@ def flatten_elf(elf_path: str | Path) -> FlatImage:
                 if len(payload) != size:
                     raise ValueError(f"short section data for {s.name}")
                 image[addr - base:addr - base + size] = payload
-            sections.append(AllocSection(addr, size, nobits, bool(s["sh_flags"] & 0x4)))
+            if s["sh_flags"] & 0x4:
+                executable.append((addr, size, nobits))
             cursor = addr + size
-        return FlatImage(bytes(image), base, tuple(sections))
+        tabs = [s for s in elf.iter_sections() if isinstance(s, SymbolTableSection) and s.name == ".symtab"]
+        if len(tabs) != 1:
+            return bytes(image), base, executable, None
+        mapping, funcs = [], []
+        for sym in tabs[0].iter_symbols():
+            if sym["st_shndx"] in ("SHN_UNDEF", "SHN_ABS"):
+                continue
+            name = sym.name
+            if name.startswith("$x"):
+                mapping.append((sym["st_value"], True))
+            elif name == "$d" or name.startswith("$d."):
+                mapping.append((sym["st_value"], False))
+            elif sym["st_info"]["type"] == "STT_FUNC" and sym["st_size"] > 0:
+                funcs.append((sym["st_value"], sym["st_value"] + sym["st_size"], name))
+    return bytes(image), base, executable, (sorted(mapping), sorted(funcs))
 
-
-# --------------------------------------------------------------------------- linker map
 
 _OUT_HEAD = re.compile(r"^(\.[^\s]+|[A-Za-z_][^\s]*)(?:\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+).*)?$")
 _IN_ONE = re.compile(r"^ (\.[^\s]+|COMMON)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)(?:\s+(.*\S))?\s*$")
@@ -140,12 +119,8 @@ _IN_REST = re.compile(r"^\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)(?:\s+(.*\S))?\s*
 
 
 def parse_linker_map(text: str) -> list[InputSection]:
-    """Parse input-section placements from a GNU ld ``-Map`` file.
-
-    Only the "Linker script and memory map" part is read (discarded sections are
-    listed earlier). Handles both the one-line form and the form where a long input
-    section name sits alone on its line. ``*fill*`` lines are not input sections.
-    """
+    """Input-section placements (non-empty) from the memory-map part of a GNU ld ``-Map`` file;
+    a long section name may sit alone on its line."""
     marker = "Linker script and memory map"
     idx = text.find(marker)
     if idx < 0:
@@ -166,20 +141,18 @@ def parse_linker_map(text: str) -> list[InputSection]:
         if output is None:
             continue
         m = _IN_ONE.match(line)
-        if m:
-            name, addr, size, obj = m.group(1), int(m.group(2), 16), int(m.group(3), 16), m.group(4)
-        else:
+        if not m:
             m = _IN_NAME.match(line)
-            if not m or i >= len(lines):
-                continue
-            rest = _IN_REST.match(lines[i])
+            rest = _IN_REST.match(lines[i]) if m and i < len(lines) else None
             if not rest:
                 continue
             i += 1
-            name, addr, size, obj = m.group(1), int(rest.group(1), 16), int(rest.group(2), 16), rest.group(3)
-        if size == 0:
-            continue
-        result.append(InputSection(output, name, addr, size, obj or "<linker>"))
+            m = (m.group(1), *rest.groups())
+        else:
+            m = m.groups()
+        name, addr, size, obj = m[0], int(m[1], 16), int(m[2], 16), m[3]
+        if size:
+            result.append(InputSection(output, name, addr, size, obj or "<linker>"))
     return result
 
 
@@ -189,46 +162,15 @@ def object_label(path: str) -> str:
     return head.replace("\\", "/").rsplit("/", 1)[-1] + sep + member
 
 
-# --------------------------------------------------------------------------- symbols
-
-def _symbols(elf_path: str | Path):
-    """Return (mapping symbols [(addr, is_code)], sized functions [(start, end, name)])."""
-    with open(elf_path, "rb") as stream:
-        elf = _open_elf(stream)
-        tabs = [s for s in elf.iter_sections() if isinstance(s, SymbolTableSection) and s.name == ".symtab"]
-        if len(tabs) != 1:
-            raise ValueError("an unstripped .symtab is required")
-        mapping, funcs = [], []
-        for sym in tabs[0].iter_symbols():
-            if sym["st_shndx"] in ("SHN_UNDEF", "SHN_ABS"):
-                continue
-            name = sym.name
-            if name.startswith("$x"):
-                mapping.append((sym["st_value"], True))
-            elif name == "$d" or name.startswith("$d."):
-                mapping.append((sym["st_value"], False))
-            elif sym["st_info"]["type"] == "STT_FUNC" and sym["st_size"] > 0:
-                funcs.append((sym["st_value"], sym["st_value"] + sym["st_size"], name))
-    mapping.sort()
-    funcs.sort()
-    return mapping, funcs
-
-
 def _code_spans(sec_start: int, sec_end: int, mapping: list[tuple[int, bool]]) -> list[tuple[int, int]]:
-    """Split [sec_start, sec_end) by mapping symbols.
-
-    Only mapping symbols at or inside the input section count (a preceding section's
-    state is not inherited); without one at the start, the section starts as code.
-    """
+    """Split an input section by the mapping symbols at or inside it (code unless one at its start says data)."""
     state = True
     for addr, is_code in mapping:
         if addr == sec_start:
             state = is_code
     spans, cur = [], sec_start
     for addr, is_code in mapping:
-        if not sec_start < addr < sec_end:
-            continue
-        if is_code != state:
+        if sec_start < addr < sec_end and is_code != state:
             if state and cur < addr:
                 spans.append((cur, addr))
             state, cur = is_code, addr
@@ -237,20 +179,25 @@ def _code_spans(sec_start: int, sec_end: int, mapping: list[tuple[int, bool]]) -
     return spans
 
 
-# --------------------------------------------------------------------------- ingest
-
 def ingest_elf(elf_path: str | Path, map_path: str | Path, is_project_object: Callable[[str], bool], *,
                max_carve_fraction: float = 0.02) -> IngestResult:
     """Flatten ``elf_path`` and derive validated code ranges, carve-outs and origins.
 
-    ``is_project_object`` gets the object path as the map prints it (``project`` versus
-    ``toolchain-lib``). Raises ValueError when ``analyze_image(level=0)`` rejects the ranges or
-    the carve-out fraction exceeds ``max_carve_fraction``.
+    ``is_project_object`` gets the map's object path. Raises ValueError when analyze_image
+    rejects the ranges or carve-outs exceed ``max_carve_fraction`` of the candidate bytes.
     """
-    flat = flatten_elf(elf_path)
-    data, base = flat.data, flat.base_address
-    sections = _code_sections(flat, map_path)
-    mapping, funcs = _symbols(elf_path)
+    data, base, executable, symbols = _read_elf(elf_path)
+    if any(nobits for _, _, nobits in executable):
+        raise ValueError("executable NOBITS section")
+    inputs = parse_linker_map(Path(map_path).read_text(encoding="utf-8", errors="replace"))
+    sections = sorted((sec for sec in inputs if any(
+        a <= sec.address and sec.address + sec.size <= a + n for a, n, _ in executable)), key=lambda sec: sec.address)
+    for a, b in zip(sections, sections[1:]):
+        if a.address + a.size > b.address:
+            raise ValueError(f"overlapping input sections at {b.address:#x}")
+    if symbols is None:
+        raise ValueError("an unstripped .symtab is required")
+    mapping, funcs = symbols
     pieces: list[tuple[int, int, str, str]] = []  # (start, end, origin, object)
     carves: list[Carve] = []
     candidate_bytes = 0
@@ -293,21 +240,6 @@ def ingest_elf(elf_path: str | Path, map_path: str | Path, is_project_object: Ca
     return result
 
 
-def _code_sections(flat: FlatImage, map_path: str | Path) -> list[InputSection]:
-    """Input sections inside executable output sections, by address (no overlaps)."""
-    exec_sections = [s for s in flat.sections if s.executable]
-    if any(s.nobits for s in exec_sections):
-        raise ValueError("executable NOBITS section")
-    inputs = parse_linker_map(Path(map_path).read_text(encoding="utf-8", errors="replace"))
-    candidates = sorted((sec for sec in inputs if any(
-        s.address <= sec.address and sec.address + sec.size <= s.address + s.size for s in exec_sections)),
-        key=lambda sec: sec.address)
-    for a, b in zip(candidates, candidates[1:]):
-        if a.address + a.size > b.address:
-            raise ValueError(f"overlapping input sections at {b.address:#x}")
-    return candidates
-
-
 def _scan(data: bytes, start: int, end: int, sec_start: int, sec_end: int,
           funcs: list[tuple[int, int, str]], base: int):
     """Yield (start, end, None) code pieces and (start, end, (symbol, reason)) carve-outs."""
@@ -315,68 +247,51 @@ def _scan(data: bytes, start: int, end: int, sec_start: int, sec_end: int,
     boundaries = [start]
     while pos < end:
         try:
-            inst = decode_instruction(data, pos, end)
+            pos += decode_instruction(data, pos, end).length
+            boundaries.append(pos)
+            continue
         except ValueError as exc:
             reason = str(exc)
-            symbol = None
-            cs, ce = sec_start, sec_end
-            addr = pos + base
-            for fs, fe, name in funcs:
-                if fs <= addr < fe:
-                    symbol = name
-                    cs, ce = max(fs - base, sec_start), min(fe - base, sec_end)
-                    break
-            cs, ce = max(cs, cur), min(ce, end)
-            # Start the carve-out on an instruction boundary already reached.
-            cs = max(b for b in boundaries if b <= max(cs, cur))
-            if ce <= pos:
-                ce = end
-            if cur < cs:
-                yield cur, cs, None
-            yield cs, ce, (symbol, reason)
-            cur = pos = ce
-            boundaries = [ce]
-            continue
-        pos += inst.length
-        boundaries.append(pos)
+        symbol, cs, ce = None, sec_start, sec_end
+        for fs, fe, name in funcs:
+            if fs <= pos + base < fe:
+                symbol, cs, ce = name, max(fs - base, sec_start), min(fe - base, sec_end)
+                break
+        cs, ce = max(cs, cur), min(ce, end)
+        cs = max(b for b in boundaries if b <= max(cs, cur))  # an instruction boundary already reached
+        if ce <= pos:
+            ce = end
+        if cur < cs:
+            yield cur, cs, None
+        yield cs, ce, (symbol, reason)
+        cur = pos = ce
+        boundaries = [ce]
     if cur < end:
         yield cur, end, None
 
 
-# --------------------------------------------------------------------------- outputs
-
 def sidecar(result: IngestResult, corpus: dict) -> dict:
-    """Ordinary-lane sidecar: ``code_ranges``, ``base_address`` and the ``corpus`` key.
-
-    ``corpus`` supplies ``group``, ``project``, ``isa``, ``opt``, ``randomize_ok`` and
-    ``provenance``; ``excluded_ranges`` and ``regions`` are filled in from ``result``.
-    """
+    """Ordinary-lane sidecar; ``corpus`` (group, project, isa, opt, randomize_ok, provenance)
+    gains ``excluded_ranges`` and ``regions`` from ``result``."""
     meta = dict(corpus)
     meta["excluded_ranges"] = [[c.start, c.end] for c in result.carves]
     meta["regions"] = [dict(r) for r in result.regions]
     meta.setdefault("randomize_ok", False)
-    return {
-        "code_ranges": [f"{s:#x}:{e:#x}" for s, e in result.code_ranges],
-        "base_address": result.base_address,
-        "corpus": meta,
-    }
+    return {"code_ranges": [f"{s:#x}:{e:#x}" for s, e in result.code_ranges],
+            "base_address": result.base_address, "corpus": meta}
 
 
 _OBJDUMP_LINE = re.compile(r"^\s*([0-9a-fA-F]+):\s+((?:[0-9a-fA-F]{2,8}\s)+)\s*(\S+)")
 
 
 def objdump_instruction_offsets(text: str, base: int, ranges: Iterable[tuple[int, int]]) -> list[int]:
-    """File offsets of instructions ``objdump -d`` prints whose start lies in ``ranges``.
-
-    Data directives (``.word``, ``.2byte``, ...) are not instructions.
-    """
+    """File offsets of the instructions (not data directives) ``objdump -d`` prints inside ``ranges``."""
     spans = sorted(ranges)
     out = []
     for line in text.splitlines():
         m = _OBJDUMP_LINE.match(line)
-        if not m or m.group(3).startswith("."):
-            continue
-        off = int(m.group(1), 16) - base
-        if any(s <= off < e for s, e in spans):
-            out.append(off)
+        if m and not m.group(3).startswith("."):
+            off = int(m.group(1), 16) - base
+            if any(s <= off < e for s, e in spans):
+                out.append(off)
     return out
