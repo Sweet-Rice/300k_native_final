@@ -1,89 +1,132 @@
-"""Stage B eval metrics with true starts and lengths, scored by the C++ core (_native_metrics);
-numpy decides only the cases the core leaves as too close to call."""
+"""Stage B eval metrics with true starts and lengths (numpy)."""
 from __future__ import annotations
 
 import numpy as np
 
-try:
-    from . import _native_metrics as _native_mod  # type: ignore[attr-defined]
-except ImportError:
-    _native_mod = None
-
 TYPE_CLASSES = 5
 SCORED_TYPES = (0, 1, 2, 4)
+NOT_CODE = 4
 PARCEL_BITS = 16
 MAX_PARCELS = 4
 MAX_BITS = PARCEL_BITS * MAX_PARCELS
-_c = np.ascontiguousarray
-
-
-def _native():
-    if _native_mod is None:
-        raise RuntimeError("vit._native_metrics not built: python setup.py build_ext --inplace")
-    return _native_mod
+CHUNK = 2048
 
 
 def connected_components(adj: np.ndarray) -> np.ndarray:
     """...xn labels (smallest node index of the component) of ...xnxn adjacency."""
-    n = adj.shape[-1]
-    a = adj | np.swapaxes(adj, -1, -2) | np.eye(n, dtype=bool)
-    label = np.broadcast_to(np.arange(n, dtype=np.int64), a.shape[:-1]).copy()
-    while True:
-        new = np.where(a, label[..., None, :], n).min(axis=-1)
-        if np.array_equal(new, label):
-            return label
-        label = new
+    reach = (adj | np.swapaxes(adj, -1, -2) | np.eye(adj.shape[-1], dtype=bool)).astype(np.float32)
+    while True:   # transitive closure by squaring; counts <= 64 are exact in float32
+        new = (reach @ reach > 0).astype(np.float32)
+        if np.array_equal(new, reach):
+            return reach.argmax(-1)
+        reach = new
 
 
-def _decode_numpy(flat, w, s, nrows, threshold):
-    """Field labels of the given instructions from their nx64 grouping vectors."""
-    rows = flat.shape[1]
-    k = np.arange(MAX_PARCELS)
-    valid = np.repeat(k < nrows[:, None], PARCEL_BITS, axis=1)
-    vec = flat[w[:, None], np.minimum(s[:, None] + k, rows - 1)].reshape(len(w), MAX_BITS, -1)
-    vec = np.where(valid[..., None], vec, 0)
-    sq = (vec * vec).sum(-1)
-    d2 = sq[:, :, None] + sq[:, None, :] - 2 * np.einsum("nig,njg->nij", vec, vec)
-    return connected_components((d2 < threshold * threshold) & valid[:, :, None] & valid[:, None, :])
-
-
-def decode_fields(grouping, instr_row, threshold: float = 1.0) -> np.ndarray:
+def decode_fields(grouping, instr_row, threshold=1.0):
     """BxRx4x4 field labels: within an instruction, bits closer than threshold are joined; -1 on
-    rows owned by no instruction."""
+    rows owned by no instruction. A sequence of thresholds gives a list of label arrays."""
+    ths = [threshold] if np.isscalar(threshold) else list(threshold)
     ir = np.asarray(instr_row, dtype=np.int64)
     b, rows = ir.shape
     flat = np.asarray(grouping, dtype=np.float32).reshape(b, rows, PARCEL_BITS, -1)
     bw, br = np.nonzero(ir >= 0)
     uniq, nrows = np.unique(bw * rows + ir[bw, br], return_counts=True)
-    w, s = uniq // rows, uniq % rows
-    out = np.full((b, rows, PARCEL_BITS), -1, dtype=np.int64)
-    if not len(w):
-        return out.reshape(b, rows, 4, 4)
-    lab = np.empty((len(w), MAX_BITS), dtype=np.int64)
-    amb = np.zeros(len(w), dtype=bool)
-    if _native().decode_labels(_c(flat), _c(w), _c(s), _c(nrows), float(threshold), lab, amb) is None:
-        amb[:] = True
-    redo = np.flatnonzero(amb)
-    for lo in range(0, len(redo), 2048):
-        r = redo[lo:lo + 2048]
-        lab[r] = _decode_numpy(flat, w[r], s[r], nrows[r], threshold)
-    for k in range(MAX_PARCELS):
-        ok = k < nrows
-        out[w[ok], s[ok] + k] = lab[ok, PARCEL_BITS * k:PARCEL_BITS * (k + 1)]
-    return out.reshape(b, rows, 4, 4)
+    w, s, m = uniq // rows, uniq % rows, np.minimum(nrows, MAX_PARCELS)
+    outs = [np.full((b, rows, PARCEL_BITS), -1, dtype=np.int64) for _ in ths]
+    for size in range(1, MAX_PARCELS + 1):   # instructions of `size` rows: only their 16 x size bits
+        idx = np.flatnonzero(m == size)
+        for lo in range(0, len(idx), CHUNK):
+            cw, cs = w[idx[lo:lo + CHUNK]], s[idx[lo:lo + CHUNK]]
+            vec = flat[cw[:, None], cs[:, None] + np.arange(size)].reshape(len(cw), PARCEL_BITS * size, -1)
+            sq = (vec * vec).sum(-1)
+            d2 = sq[:, :, None] + sq[:, None, :] - 2 * np.einsum("nig,njg->nij", vec, vec)
+            for out, th in zip(outs, ths):
+                lab = connected_components(d2 < th * th)
+                for k in range(size):
+                    out[cw, cs + k] = lab[:, PARCEL_BITS * k:PARCEL_BITS * (k + 1)]
+    outs = [o.reshape(b, rows, 4, 4) for o in outs]
+    return outs[0] if np.isscalar(threshold) else outs
 
 
 def clusters_from_embeddings(emb, win, row, shape: tuple[int, int]) -> np.ndarray:
     """BxR cluster ids: per window, components of cosine >= 0.5 between instruction embeddings."""
-    z, wi, ri = np.asarray(emb, dtype=np.float32), np.asarray(win, np.int64), np.asarray(row, np.int64)
+    z, wi, ri = np.asarray(emb), np.asarray(win, np.int64), np.asarray(row, np.int64)
     out = np.full(shape, -1, dtype=np.int64)
-    left = _native().cluster_windows(_c(z), _c(wi), _c(ri), out, 0.5)
-    for w in np.unique(wi) if left is None else left:
+    for w in np.unique(wi):
         sel = wi == w
         zw = z[sel].astype(np.float64)
         zw /= np.maximum(np.linalg.norm(zw, axis=1, keepdims=True), 1e-12)
         out[w, ri[sel]] = connected_components((zw @ zw.T) >= 0.5)
     return out
+
+
+def _canon(lab):
+    """Index of the first bit with the same label."""
+    return (lab[:, :, None] == lab[:, None, :]).argmax(axis=2)
+
+
+def _majority(canon, ptype):
+    """Majority predicted type of each bit's field (ties: lowest type)."""
+    n, nb = canon.shape
+    idx = (np.arange(n)[:, None] * nb + canon) * TYPE_CLASSES + ptype
+    maj = np.bincount(idx.ravel(), minlength=n * nb * TYPE_CLASSES).reshape(n, nb, TYPE_CLASSES).argmax(axis=2)
+    return np.take_along_axis(maj, canon, axis=1)
+
+
+def _score_instructions(ft, fid, pt, pf, w, s, L):
+    """(matched, predicted, true) fields and (formats, correct) exact-format votes; a format (window,
+    true layout) is right when its strict majority predicted layout is the true one."""
+    if not len(w):
+        return (0, 0, 0), (0, 0)
+    tp = npred = ntrue = 0
+    keys = np.zeros((2, len(w), 1 + 2 * MAX_BITS), dtype=np.uint8)   # length, canon, type (true; pred)
+    keys[:, :, 0] = L
+    keys[:, :, 1:1 + MAX_BITS], keys[:, :, 1 + MAX_BITS:] = MAX_BITS, NOT_CODE
+    m = np.minimum(L, MAX_PARCELS)
+    for size in range(1, MAX_PARCELS + 1):   # instructions of `size` rows: only their 16 x size bits
+        idx = np.flatnonzero(m == size)
+        nb = PARCEL_BITS * size
+        for lo in range(0, len(idx), CHUNK):
+            ix = idx[lo:lo + CHUNK]
+            r = np.minimum(s[ix, None] + np.arange(size), ft.shape[1] - 1)
+            tt, tid, pty, pfl = (x[w[ix, None], r].reshape(len(ix), nb) for x in (ft, fid, pt, pf))
+            ct, cp = _canon(tid), _canon(pfl)
+            ptf = _majority(cp, pty)
+            pos = np.arange(nb)
+            same = ((ct[:, None, :] == pos[None, :, None]) == (cp[:, None, :] == pos[None, :, None])).all(axis=2)
+            tp += int(((ct == pos) & same & (tt == ptf)).sum())
+            npred, ntrue = npred + int((cp == pos).sum()), ntrue + int((ct == pos).sum())
+            for k, (c, t) in enumerate(((ct, tt), (cp, ptf))):
+                keys[k, ix, 1:1 + nb], keys[k, ix, 1 + MAX_BITS:1 + MAX_BITS + nb] = c, t
+    flat = keys.reshape(2 * len(w), -1)
+    _, ids = np.unique(flat.view(np.dtype((np.void, flat.shape[1]))).ravel(), return_inverse=True)
+    t_id, p_id = ids[:len(w)], ids[len(w):]
+    group = w * (1 << 20) + t_id
+    formats = len(np.unique(group))
+    pairs, counts = np.unique(np.stack([group, p_id], 1), axis=0, return_counts=True)
+    order = np.lexsort((-counts, pairs[:, 0]))
+    pairs, counts = pairs[order], counts[order]
+    first = np.r_[True, pairs[1:, 0] != pairs[:-1, 0]]
+    top = np.flatnonzero(first)
+    nxt = np.minimum(top + 1, len(pairs) - 1)
+    tie = (top + 1 < len(pairs)) & ~first[nxt] & (counts[nxt] == counts[top])
+    correct = int((~tie & (pairs[top, 1] == pairs[top, 0] % (1 << 20))).sum())
+    return (tp, npred, ntrue), (formats, correct)
+
+
+def _c2(v) -> float:
+    v = np.asarray(v, dtype=np.float64)
+    return float((v * (v - 1) / 2).sum())
+
+
+def adjusted_rand_index(x, y) -> float:
+    _, xi = np.unique(x, return_inverse=True)
+    _, yi = np.unique(y, return_inverse=True)
+    _, nij = np.unique(xi * (yi.max() + 1) + yi, return_counts=True)
+    sa, sb = _c2(np.bincount(xi)), _c2(np.bincount(yi))
+    expected = sa * sb / _c2(len(x))
+    top = (sa + sb) / 2
+    return 1.0 if top == expected else (_c2(nij) - expected) / (top - expected)
 
 
 def score_batch(batch, pred_type, pred_field, pred_length, pred_cluster) -> dict:
@@ -93,28 +136,26 @@ def score_batch(batch, pred_type, pred_field, pred_length, pred_cluster) -> dict
     b, rows = ft.shape[:2]
     ft, pt, fid, pf = (i64(x).reshape(b, rows, PARCEL_BITS)
                        for x in (ft, pred_type, batch["field_id"], pred_field))
-    length, klass = i64(batch["length"]), i64(batch["instr_class"])
+    length, klass, pc = i64(batch["length"]), i64(batch["instr_class"]), i64(pred_cluster)
     w, s = np.nonzero((np.asarray(batch["start"]) == 1) & ~np.asarray(batch["cut"]).astype(bool))
     L = length[w, s]
-    field, exact, ari = ((0, 0, 0), (0, 0), (0.0, 0, b))
-    if len(w):
-        res = _native().score_instructions(_c(ft), _c(fid), _c(pt), _c(pf), _c(w), _c(s), _c(L), _c(klass[w, s]))
-        (tp, _), (npred, _), (ntrue, _), _, ef, _, _ = res
-        field, exact = (tp, npred, ntrue), tuple(ef[:2])
-        ari = _native().ari_sum(_c(i64(pred_cluster)[w, s]), _c(klass[w, s]), _c(w), b)
+    field, exact = _score_instructions(ft, fid, pt, pf, w, s, L)
+    total, used = 0.0, 0
+    for win in range(b):
+        sel = w == win
+        if sel.sum() >= 2:
+            total += adjusted_rand_index(pc[win, s[sel]], klass[win, s[sel]])
+            used += 1
     pl = np.asarray(pred_length).argmax(-1) + 1
     conf = np.bincount((ft * TYPE_CLASSES + pt).ravel(), minlength=TYPE_CLASSES ** 2)
     return {"confusion": conf.reshape(TYPE_CLASSES, TYPE_CLASSES), "field": field, "exact_format": exact,
-            "length": (int((pl[w, s] == L).sum()), len(w)), "ari": tuple(ari)}
+            "length": (int((pl[w, s] == L).sum()), len(w)), "ari": (total, used, b - used)}
 
 
 def _macro_f1(conf: np.ndarray) -> float | None:
     """Mean F1 over the scored types that occur (true or predicted)."""
-    f1s = []
-    for k in SCORED_TYPES:
-        pred, true = conf[:, k].sum(), conf[k].sum()
-        if pred or true:
-            f1s.append(2 * conf[k, k] / (pred + true))
+    f1s = [2 * conf[k, k] / (conf[:, k].sum() + conf[k].sum()) for k in SCORED_TYPES
+           if conf[:, k].sum() or conf[k].sum()]
     return float(np.mean(f1s)) if f1s else None
 
 

@@ -10,7 +10,7 @@ from vit.data.loading import expand_segments, load_split, monitor_windows, read_
 from vit.data.sampling import LevelSampler, parse_mix
 from vit.model import ViTConfig, ViTEncoder
 from vit.trainer.checkpoint import load_encoder_weights, load_model
-from vit.trainer.cli import main
+from vit.trainer.loop import main
 from vit.trainer.evaluate import evaluate_stage_b
 
 from .conftest import DATA, MAIN, need

@@ -13,7 +13,7 @@ cd "$F/training"
 "$AD_PYTHON" -c "
 from pathlib import Path
 from vit.data.compact import open_compact_split
-from vit.trainer.config import expand_segments
+from vit.data.loading import expand_segments
 for d in expand_segments([Path('$OUT')]):
     open_compact_split(d, 'train', Path('$AD_CACHE_ROOT') / d.name, workers=8, progress=print)
     print('cache ok', d.name)

@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Train the ViT encoder: Stage A (masked patch modeling) and Stage B (supervised fine-tuning).
-
-See training/README.md for the stages, logging, checkpoints, optimizer and resume rules, and
-vit.trainer.cli for the exit status.
-"""
+"""Train the ViT encoder (training/README.md); exit status in vit.trainer.loop."""
 import sys
 
-from vit.trainer.cli import main
+from vit.trainer.loop import main
 
 if __name__ == "__main__":
     sys.exit(main())

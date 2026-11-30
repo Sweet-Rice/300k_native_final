@@ -1,4 +1,4 @@
-"""Evaluation on fixed monitor windows. Each function returns a record and the line printed for it."""
+"""Eval on fixed monitor windows; each evaluate_* returns a record and its printed line."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -58,9 +58,9 @@ def _score(labels, ptype, grouping, plen, emb, emb_batch, emb_start) -> list[dic
     """Metric counts of one batch per threshold (numpy only, so a worker process can run it)."""
     cluster = clusters_from_embeddings(emb, emb_batch, emb_start, labels["instr_row"].shape)
     out = []
-    for th in THRESHOLDS:
+    for fields in decode_fields(grouping, labels["instr_row"], THRESHOLDS):
         acc = MetricAccumulator()
-        acc.add(labels, ptype, decode_fields(grouping, labels["instr_row"], th), plen, cluster)
+        acc.add(labels, ptype, fields, plen, cluster)
         out.append(acc.levels)
     return out
 
@@ -73,8 +73,8 @@ def _f(x: float | None) -> str:
 def evaluate_stage_b(model, sets: dict, device: torch.device, batch_size: int,
                      workers: int = 8) -> tuple[dict, str]:
     """Losses (batch means weighted by windows) and metrics, overall ("all") and per level.
-    Scoring (CPU) runs in ``workers`` processes while the GPU encodes the next batches; counts
-    merge in batch order, so the result equals workers=0."""
+    Scoring runs in ``workers`` processes while the model encodes the next batches; counts merge
+    in batch order, so the result equals workers=0."""
     accs = [MetricAccumulator() for _ in THRESHOLDS]
     sums: dict[str, dict[str, float]] = {}
     pool = (concurrent.futures.ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
@@ -86,38 +86,33 @@ def evaluate_stage_b(model, sets: dict, device: torch.device, batch_size: int,
             acc.merge(levels)
 
     try:
-        _encode_and_score(model, sets, device, batch_size, sums, pool, pending, merge)
+        for k, ws in sorted(sets.items()):
+            for lo in range(0, len(ws), batch_size):
+                cpu = ws.batch(np.arange(lo, min(lo + batch_size, len(ws))))
+                batch = {key: v.to(device) for key, v in cpu.items()}
+                with autocast(device):
+                    out = model(batch["bits"], heads=STAGE_B_HEADS, instr_row=supcon_instr_row(batch))
+                terms = stage_b_losses(out, batch)
+                for key in (f"L{k}", "all"):
+                    s = sums.setdefault(key, dict.fromkeys((*TERMS, "n"), 0.0))
+                    for t in TERMS:
+                        s[t] += float(terms[t]) * len(cpu["bits"])
+                    s["n"] += len(cpu["bits"])
+                job = ({key: cpu[key].numpy() for key in _SCORE_KEYS}, out["field_type"].argmax(-1).cpu().numpy(),
+                       *(out[h].float().cpu().numpy() for h in ("grouping", "length", "instr_embed")),
+                       out["instr_batch"].cpu().numpy(), out["instr_start"].cpu().numpy())
+                if pool is None:
+                    merge(_score(*job))
+                    continue
+                pending.append(pool.submit(_score, *job))
+                while len(pending) > 2 * workers:   # bound the queued batches' memory
+                    merge(pending.pop(0).result())
         while pending:
             merge(pending.pop(0).result())
     finally:
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
     return _report(accs, sums)
-
-
-def _encode_and_score(model, sets, device, batch_size, sums, pool, pending, merge) -> None:
-    for k, ws in sorted(sets.items()):
-        for lo in range(0, len(ws), batch_size):
-            cpu = ws.batch(np.arange(lo, min(lo + batch_size, len(ws))))
-            batch = {key: v.to(device) for key, v in cpu.items()}
-            with autocast(device):
-                out = model(batch["bits"], heads=STAGE_B_HEADS, instr_row=supcon_instr_row(batch))
-            terms = stage_b_losses(out, batch)
-            for key in (f"L{k}", "all"):
-                s = sums.setdefault(key, dict.fromkeys((*TERMS, "n"), 0.0))
-                for t in TERMS:
-                    s[t] += float(terms[t]) * len(cpu["bits"])
-                s["n"] += len(cpu["bits"])
-            job = ({key: cpu[key].numpy() for key in _SCORE_KEYS}, out["field_type"].argmax(-1).cpu().numpy(),
-                   out["grouping"].float().cpu().numpy(), out["length"].float().cpu().numpy(),
-                   out["instr_embed"].float().cpu().numpy(), out["instr_batch"].cpu().numpy(),
-                   out["instr_start"].cpu().numpy())
-            if pool is None:
-                merge(_score(*job))
-                continue
-            pending.append(pool.submit(_score, *job))
-            while len(pending) > 2 * pool._max_workers:   # bound the queued batches' memory
-                merge(pending.pop(0).result())
 
 
 def _report(accs: list, sums: dict) -> tuple[dict, str]:
