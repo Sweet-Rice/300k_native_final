@@ -8,10 +8,10 @@ Builds the corpus images and the training windows.
   `scripts/export_sidecar.py` is the relocation exporter it runs for the randomized lane.
 - `scripts/build_dataset.py`: thin entry point of package `datagen.dataset`, which plans splits,
   hold-outs and quotas over a flat corpus directory and writes labeled windows, one fresh
-  scrambler encoding per scrambled window (modules: `plan`, `budget`, `sampling`, `fresh`,
-  `tasks`, `build`, `document`, `verify`, `cli`; overview in its `__init__`). Recipes:
+  scrambler encoding per scrambled window (modules: `plan`, `budget`, `fresh`, `encodings`,
+  `tasks`, `build`, `document`, `segment`, `memory`, `cli`; overview in its `__init__`). Recipes:
   `recipes/stage-b-ext100k.sh` (6.6M windows; `--plan-only` for the plan alone),
-  `recipes/stage-b-extra.sh` and `recipes/stage-b-cosine200k.sh`. `--verify`/`--verify-only` re-derive every encoding from its seed.
+  `recipes/stage-b-extra.sh` and `recipes/stage-b-cosine200k.sh`.
 - `src/datagen/scrambler/`: Ronald's reference scrambler (do not edit the `.py` files) and our
   C++ accelerator in `native/` (`datagen.scrambler._native`, selected by
   `AD_SCRAMBLER_BACKEND=native`). Every native entry point returns exactly the reference result
