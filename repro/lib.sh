@@ -11,7 +11,7 @@ build() {  # build NAME [builder args]: one dataset into $AD_DATA/NAME (CPU only
   local name=$1; shift
   ( cd "$AD_REPO/datagen" && AD_FRESH_WINDOW_ONLY=1 AD_SCRAMBLER_BACKEND=native HIP_VISIBLE_DEVICES= \
     CUDA_VISIBLE_DEVICES= "$AD_PYTHON" scripts/build_dataset.py --corpus "$AD_CORPUS" --passes 40 $HOLDOUTS \
-    --exclude-origin toolchain-lib --max-chunks 4 --share-identity --project-cap 0.25 --jobs 12 \
+    --exclude-origin toolchain-lib --max-chunks 4 --share-identity --project-cap 0.25 --jobs 8 \
     --memory-limit-gb 20 --stage "$name" --out "$AD_DATA/$name" "$@" )
 }
 
@@ -26,7 +26,8 @@ for d in expand_segments([Path('$AD_DATA/$1')]):
 }
 
 train() {  # train [trainer args]: one training run on the GPU
-  ( cd "$AD_REPO/training" && TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 "$AD_PYTHON" scripts/train_encoder.py \
+  ( cd "$AD_REPO/training" && TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 TORCHINDUCTOR_CACHE_DIR="$RUNS/.compile-cache" \
+    TRITON_CACHE_DIR="$RUNS/.compile-cache/triton" "$AD_PYTHON" scripts/train_encoder.py \
     --device cuda --batch 64 --attention sdpa --compile --optimizer muon --muon-wd 0.01 --sampling shuffle \
     --ckpt-every 1000 "$@" )
 }
