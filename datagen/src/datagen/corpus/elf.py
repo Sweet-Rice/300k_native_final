@@ -1,38 +1,23 @@
 """ELF32/RISC-V ingest for the ordinary corpus lane: flat image, code ranges, origins.
 
-Input is a static, unstripped RV32 ELF linked by ``scripts/build_corpus.py`` plus its
-GNU ld map file. Output is what the scrambler's ordinary levels consume (a flat
-``.bin`` and ``code_ranges``/``base_address``) and the corpus metadata other corpus
-scripts read from the sidecar's ``corpus`` key.
+Input is a static, unstripped RV32 ELF plus its GNU ld map file; output is a flat ``.bin`` with
+``code_ranges``/``base_address`` for the scrambler and the sidecar's ``corpus`` metadata.
 
-Image layout (``objcopy -O binary`` semantics, extended):
-  * Every allocated section with nonzero size is placed at ``address - base`` where
-    ``base`` is the lowest allocated section address (``base_address`` in the sidecar).
-  * Gaps between allocated sections are materialized as zero bytes.
-  * ``SHT_NOBITS`` sections (``.bss``/``.sbss``) are materialized as zero bytes too,
-    including trailing ones, so the image covers the program's whole static footprint.
-    This matches the scrambler's reference exporter, so an ELF exported by either
-    path has identical offsets.
+Image: every allocated section at ``address - base`` (``base`` = lowest allocated address); gaps
+and NOBITS sections (trailing ones too) are zero bytes, as in the scrambler's reference exporter.
 
-Code ranges:
-  * Candidates are the input sections the linker map places inside executable output
-    sections. Linker fill between input sections (zero padding, not instructions) is
-    never code.
-  * Inside an input section, RISC-V mapping symbols switch between code (``$x...``)
-    and data (``$d``); data spans are left out of the ranges.
-  * Each candidate is decoded linearly with the scrambler's own source decoder. A
-    failing instruction (CSR, F/D, A, privileged, reserved, truncated) carves out the
-    enclosing function (sized ``STT_FUNC`` symbol, clipped to the input section) or,
-    without one, the whole input section. Carve-outs are recorded as
-    ``excluded_ranges``; images whose carve-outs exceed ``max_carve_fraction`` of the
-    candidate bytes are rejected by the caller.
+Code ranges: input sections the map places in executable output sections (linker fill is never
+code), minus ``$d`` mapping-symbol data spans. Each is decoded linearly with the scrambler's
+source decoder; a failing instruction carves out its enclosing sized function (clipped to the
+input section), else the whole input section. Carve-outs become ``excluded_ranges``; the image
+is rejected when they exceed ``max_carve_fraction`` of the candidate bytes.
 
-All offsets in results are file offsets into the flat image (half-open ``[start, end)``).
+All offsets are half-open file offsets into the flat image.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -42,26 +27,12 @@ from elftools.elf.sections import SymbolTableSection
 from datagen.scrambler import analyze_image, decode_instruction
 from datagen.scrambler.image import CodeMap
 
-__all__ = [
-    "Carve",
-    "FlatImage",
-    "IngestResult",
-    "InputSection",
-    "flatten_elf",
-    "ingest_elf",
-    "object_label",
-    "objdump_instruction_offsets",
-    "parse_linker_map",
-    "sidecar",
-]
-
 PROJECT = "project"
 TOOLCHAIN = "toolchain-lib"
 
 
 @dataclass(frozen=True)
 class AllocSection:
-    name: str
     address: int
     size: int
     nobits: bool
@@ -104,27 +75,19 @@ class IngestResult:
     regions: list[dict]
     carves: list[Carve]
     candidate_bytes: int
-    instruction_count: int
-    sections: tuple[AllocSection, ...] = field(default=())
+    instruction_offsets: list[int]  # analyze_image(level=0) instruction offsets, in order
 
     @property
     def code_bytes(self) -> int:
         return sum(e - s for s, e in self.code_ranges)
 
     @property
-    def carved_bytes(self) -> int:
-        return sum(c.end - c.start for c in self.carves)
-
-    @property
     def carve_fraction(self) -> float:
-        return self.carved_bytes / self.candidate_bytes if self.candidate_bytes else 0.0
+        carved = sum(c.end - c.start for c in self.carves)
+        return carved / self.candidate_bytes if self.candidate_bytes else 0.0
 
     def origin_bytes(self, origin: str) -> int:
         return sum(r["end"] - r["start"] for r in self.regions if r["origin"] == origin)
-
-    @property
-    def excluded_ranges(self) -> list[list[int]]:
-        return [[c.start, c.end] for c in self.carves]
 
 
 # --------------------------------------------------------------------------- flatten
@@ -163,7 +126,7 @@ def flatten_elf(elf_path: str | Path) -> FlatImage:
                 if len(payload) != size:
                     raise ValueError(f"short section data for {s.name}")
                 image[addr - base:addr - base + size] = payload
-            sections.append(AllocSection(s.name, addr, size, nobits, bool(s["sh_flags"] & 0x4)))
+            sections.append(AllocSection(addr, size, nobits, bool(s["sh_flags"] & 0x4)))
             cursor = addr + size
         return FlatImage(bytes(image), base, tuple(sections))
 
@@ -276,40 +239,22 @@ def _code_spans(sec_start: int, sec_end: int, mapping: list[tuple[int, bool]]) -
 
 # --------------------------------------------------------------------------- ingest
 
-def ingest_elf(
-    elf_path: str | Path,
-    map_path: str | Path,
-    is_project_object: Callable[[str], bool],
-    *,
-    max_carve_fraction: float = 0.02,
-) -> IngestResult:
+def ingest_elf(elf_path: str | Path, map_path: str | Path, is_project_object: Callable[[str], bool], *,
+               max_carve_fraction: float = 0.02) -> IngestResult:
     """Flatten ``elf_path`` and derive validated code ranges, carve-outs and origins.
 
-    ``is_project_object`` receives the object path exactly as the map prints it and
-    decides ``project`` versus ``toolchain-lib``. The result is validated with the
-    scrambler's ``analyze_image(level=0)``; a ``ValueError`` is raised if that fails
-    or the carve-out fraction exceeds ``max_carve_fraction``.
+    ``is_project_object`` gets the object path as the map prints it (``project`` versus
+    ``toolchain-lib``). Raises ValueError when ``analyze_image(level=0)`` rejects the ranges or
+    the carve-out fraction exceeds ``max_carve_fraction``.
     """
     flat = flatten_elf(elf_path)
     data, base = flat.data, flat.base_address
-    exec_sections = [s for s in flat.sections if s.executable]
-    if any(s.nobits for s in exec_sections):
-        raise ValueError("executable NOBITS section")
-    inputs = parse_linker_map(Path(map_path).read_text(encoding="utf-8", errors="replace"))
+    sections = _code_sections(flat, map_path)
     mapping, funcs = _symbols(elf_path)
-
-    def in_exec(sec: InputSection) -> bool:
-        return any(s.address <= sec.address and sec.address + sec.size <= s.address + s.size
-                   for s in exec_sections)
-
-    candidates = sorted((s for s in inputs if in_exec(s)), key=lambda s: s.address)
-    for a, b in zip(candidates, candidates[1:]):
-        if a.address + a.size > b.address:
-            raise ValueError(f"overlapping input sections at {b.address:#x}")
-    pieces: list[tuple[int, int, str, str]] = []  # (start, end, origin, object) in offsets
+    pieces: list[tuple[int, int, str, str]] = []  # (start, end, origin, object)
     carves: list[Carve] = []
     candidate_bytes = 0
-    for sec in candidates:
+    for sec in sections:
         origin = PROJECT if is_project_object(sec.object) else TOOLCHAIN
         label = object_label(sec.object)
         s0, s1 = sec.address - base, sec.address + sec.size - base
@@ -324,31 +269,43 @@ def ingest_elf(
                 if carve is None:
                     pieces.append((ps, pe, origin, label))
                 else:
-                    carves.append(Carve(ps, pe, label, origin, carve[0], carve[1]))
+                    carves.append(Carve(ps, pe, label, origin, *carve))
     if not pieces:
         raise ValueError("no decodable code")
-
     regions: list[dict] = []
-    for start, end, origin, obj in pieces:
+    ranges: list[tuple[int, int]] = []
+    for start, end, origin, obj in pieces:  # join touching pieces
         last = regions[-1] if regions else None
         if last and last["end"] == start and last["origin"] == origin and last["object"] == obj:
             last["end"] = end
         else:
             regions.append({"start": start, "end": end, "origin": origin, "object": obj})
-    ranges: list[tuple[int, int]] = []
-    for start, end, _, _ in pieces:
         if ranges and ranges[-1][1] == start:
             ranges[-1] = (ranges[-1][0], end)
         else:
             ranges.append((start, end))
-
     analysis = analyze_image(data, CodeMap(code_ranges=tuple(ranges), base_address=base), level=0)
     result = IngestResult(data, base, ranges, regions, carves, candidate_bytes,
-                          len(analysis.instructions), flat.sections)
+                          [inst.offset for inst in analysis.instructions])
     if result.carve_fraction > max_carve_fraction:
         raise ValueError(f"carve-outs cover {result.carve_fraction:.2%} of candidate code "
                          f"(limit {max_carve_fraction:.2%})")
     return result
+
+
+def _code_sections(flat: FlatImage, map_path: str | Path) -> list[InputSection]:
+    """Input sections inside executable output sections, by address (no overlaps)."""
+    exec_sections = [s for s in flat.sections if s.executable]
+    if any(s.nobits for s in exec_sections):
+        raise ValueError("executable NOBITS section")
+    inputs = parse_linker_map(Path(map_path).read_text(encoding="utf-8", errors="replace"))
+    candidates = sorted((sec for sec in inputs if any(
+        s.address <= sec.address and sec.address + sec.size <= s.address + s.size for s in exec_sections)),
+        key=lambda sec: sec.address)
+    for a, b in zip(candidates, candidates[1:]):
+        if a.address + a.size > b.address:
+            raise ValueError(f"overlapping input sections at {b.address:#x}")
+    return candidates
 
 
 def _scan(data: bytes, start: int, end: int, sec_start: int, sec_end: int,
@@ -395,7 +352,7 @@ def sidecar(result: IngestResult, corpus: dict) -> dict:
     ``provenance``; ``excluded_ranges`` and ``regions`` are filled in from ``result``.
     """
     meta = dict(corpus)
-    meta["excluded_ranges"] = result.excluded_ranges
+    meta["excluded_ranges"] = [[c.start, c.end] for c in result.carves]
     meta["regions"] = [dict(r) for r in result.regions]
     meta.setdefault("randomize_ok", False)
     return {

@@ -1,8 +1,4 @@
-"""Command line of the corpus builder (scripts/build_corpus.py).
-
-Exit status: 0 every image built (or rejected by a check), 2 bad arguments, manifest or profiles,
-4 some images failed to build; 1 is Python's own status for an uncaught exception.
-"""
+"""Command line of the corpus builder (scripts/build_corpus.py); exit statuses are in the package docstring."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +29,7 @@ def main(argv=None) -> int:
         return EXIT_USAGE
 
 
-def build(argv=None) -> int:
+def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=OVERVIEW, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", type=Path, default=ROOT / "corpus/sources.toml")
     ap.add_argument("--out", type=Path, default=ROOT / "build_corpus/images")
@@ -53,19 +49,22 @@ def build(argv=None) -> int:
     ap.add_argument("--opt", default="", help="comma-separated levels, filtering each profile's opts "
                                               "(default: all of them)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
-    ap.add_argument("--render-only", action="store_true", help="only re-render SOURCES.md and images.sha256 from build records")
-    args = ap.parse_args(argv)
-    args.out, args.work, args.sources = args.out.resolve(), args.work.resolve(), args.sources.resolve()
+    ap.add_argument("--render-only", action="store_true",
+                    help="only re-render SOURCES.md and images.sha256 from build records")
+    return ap
 
+
+def build(argv=None) -> int:
+    args = _parser().parse_args(argv)
+    args.out, args.work, args.sources = args.out.resolve(), args.work.resolve(), args.sources.resolve()
     projects = load_manifest(args.manifest)
     loaded = load_profiles(args.profiles_file)
     results_dir = args.work / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     if args.render_only:
-        render(projects, results_dir, args.sources_md, profiles=loaded["profiles"])
+        render(projects, results_dir, args.sources_md, loaded["profiles"])
         print(f"rendered {args.sources_md}")
-        return 0
-
+        return EXIT_OK
     selected = {s for s in args.projects.split(",") if s}
     unknown = selected - {p["name"] for p in projects}
     if unknown:
@@ -83,9 +82,18 @@ def build(argv=None) -> int:
     jobs = plan_jobs(projects, selected, isas, opts, profiles, args, toolchain)
     if not jobs:
         raise InputError("no images selected")
-    print(f"[build] {len(jobs)} images, {args.jobs} jobs", flush=True)
+    counts = _run_jobs(jobs, args.jobs, results_dir, toolchain)
+    render(projects, results_dir, args.sources_md, loaded["profiles"])
+    print(f"[done] ok={counts['ok']} rejected={counts['rejected']} failed={counts['failed']}; "
+          f"rendered {args.sources_md}")
+    return EXIT_OK if counts["failed"] == 0 else EXIT_IMAGES_FAILED
+
+
+def _run_jobs(jobs: list[dict], workers: int, results_dir: Path, toolchain: str) -> dict[str, int]:
+    """Build every job in a process pool, writing each build record as it finishes."""
+    print(f"[build] {len(jobs)} images, {workers} jobs", flush=True)
     counts = {"ok": 0, "rejected": 0, "failed": 0}
-    with futures.ProcessPoolExecutor(max_workers=args.jobs) as pool:
+    with futures.ProcessPoolExecutor(max_workers=workers) as pool:
         pending = {pool.submit(build_image, job): job for job in jobs}
         for fut in futures.as_completed(pending):
             job = pending[fut]
@@ -101,7 +109,4 @@ def build(argv=None) -> int:
             extra = (f"{record['code_bytes']} code B, {record['project_code_bytes']} project B"
                      if record["status"] == "ok" else record["reason"])
             print(f"[{record['status']}] {record['image']}: {extra}", flush=True)
-    render(projects, results_dir, args.sources_md, profiles=loaded["profiles"])
-    print(f"[done] ok={counts['ok']} rejected={counts['rejected']} failed={counts['failed']}; "
-          f"rendered {args.sources_md}")
-    return EXIT_OK if counts["failed"] == 0 else EXIT_IMAGES_FAILED
+    return counts

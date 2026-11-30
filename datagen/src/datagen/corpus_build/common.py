@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 
 
-# The datagen directory of the source tree: default manifest, profiles and outputs live under
-# REPO/corpus, and the relocation exporter is a script run as a separate process.
+# The datagen directory of the source tree; the relocation exporter is a script under it,
+# run as a separate process.
 REPO = Path(__file__).resolve().parents[3]
 # The repository root: corpus/ (manifest, profiles, records, downloaded sources) and build_corpus/
 # (compiled images, build trees) sit at its top level.
