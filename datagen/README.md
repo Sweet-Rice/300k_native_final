@@ -3,13 +3,14 @@
 Builds the corpus images and the training windows.
 
 - `scripts/build_corpus.py`: thin entry point of package `datagen.corpus_build` (modules
-  `manifest`, `profiles`, `fetch`, `image`, `jobs`, `render`, `cli`), which compiles the pinned upstream sources (`../corpus/sources.toml`,
+  `image` (fetch, compile, ingest, sidecars), `cli` (manifest, profiles, jobs), `render`), which compiles the pinned upstream sources (`../corpus/sources.toml`,
   profiles in `../corpus/profiles.toml`; run it through `../corpus/make_combined.sh`) into flat RV32 images plus `<stem>.ranges.json` sidecars.
   `scripts/export_sidecar.py` is the relocation exporter it runs for the randomized lane.
 - `scripts/build_dataset.py`: thin entry point of package `datagen.dataset`, which plans splits,
   hold-outs and quotas over a flat corpus directory and writes labeled windows, one fresh
-  scrambler encoding per scrambled window (modules: `plan`, `budget`, `fresh`, `encodings`,
-  `tasks`, `build`, `document`, `segment`, `memory`, `cli`; overview in its `__init__`). Recipes:
+  scrambler encoding per scrambled window (modules: `cli` (arguments,
+  memory guard, segments), `plan` (index, hold-outs, quotas), `work` (worker side), `build` (pool,
+  encodings, dataset.json); the native scrambler is required). Recipes:
   `recipes/stage-b-ext100k.sh` (6.6M windows; `--plan-only` for the plan alone),
   `recipes/stage-b-extra.sh` and `recipes/stage-b-cosine200k.sh`.
 - `src/datagen/scrambler/`: Ronald's reference scrambler (do not edit the `.py` files) and our
