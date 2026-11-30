@@ -6,8 +6,9 @@ ViT encoder training for the scrambled-ISA field decoder.
   provenance stamp), `checkpoint` (file formats, resume rules), `evaluate` (monitor sets and eval
   lines), `loop` (one training loop for both stages, `main`).
 - `src/vit/`: `model.py`, `losses.py`, `metrics.py`, `optim.py` (Muon + AdamW, learning-rate
-  schedules), `data/` (dataset loading, compact label cache, batches, level sampler).
-  Eval metrics are numpy (the C++ scorer `vit._native_metrics` is gone).
+  schedules), `data/` (dataset loading, compact label cache, batches, level sampler);
+  `native/metrics_native.cpp` is the C++ eval scorer (`vit._native_metrics`).
+- Build the scorer once: `python setup.py build_ext --inplace` (Stage B eval needs it).
 - Package `vit` depends on `datagen` (`../datagen`). Install both with
   `pip install -e ../datagen -e .`, or run from source with `PYTHONPATH=src:../datagen/src`.
 - Tests: `python -m pytest`.
