@@ -1,70 +1,63 @@
-"""The build: index -> plan -> budget -> worker pool -> shards -> encodings.npz -> dataset.json."""
+"""The build: index -> plan -> quotas -> worker pool -> shards, encodings.npz and dataset.json.
+
+encodings.npz: one row per scrambled window (windows = 1) and per used identity encoding, sorted by
+encoding_id; language_id without language_id_prefix; template_encoding_id is the planned task's
+encoding; split indexes splits_order (-1 identity)."""
 from __future__ import annotations
 
-import argparse
 import gc
+import hashlib
 import json
 import multiprocessing
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any
 
-from datagen.corpus.windows import ShardWriter
+import numpy as np
 
-from .budget import allocate
-from .common import SHARD_SIZE, SPLITS, UNTIERED, UsageError, WINDOW_BYTES, ALIGN, MIN_CODE_ROWS, log
-from .document import dataset_document
-from .encodings import assign_fresh_slots, finish_fresh, fresh_plan, record_fresh_result
-from .memory import MemoryGuard
-from .plan import CORPUS_LANES, corpus_index, encoding_keys, plan
-from .tasks import job_windows, pack_jobs, probe_image, run_job, split_jobs, unpack_results
+from datagen.corpus.labels import CLASS_NAMES, FIELD_TYPE_NAMES
+from datagen.corpus.windows import RECORD_FIELDS, ShardWriter, write_npz
+from datagen.scrambler.mapping import LANGUAGE_PREFIX
 
-IMAP_WINDOWS_IN_FLIGHT = 8_000  # windows submitted but not yet consumed (about 240 MB of records)
-WORKER_POLL_S = 10.0            # how often a wait for a result checks for dead workers
-_POOL_JOBS: tuple[Any, list] | None = None  # (func, jobs) of the pool being forked
+from .cli import (ALIGN, DATASET_FORMAT, ENCODINGS_FILE, FRESH_REJECT_REASONS, GIB, IDENTITY_SEED, MIN_CODE_ROWS,
+                  SHARD_SIZE, SPLITS, UNTIERED, WINDOW_BYTES, FreshEncodingError, MemoryGuard, UsageError, log)
+from .plan import CORPUS_LANES, allocate, corpus_index, encoding_keys, lid_key, plan
+from .work import is_in, make_jobs, part_windows, probe_image, run_job
 
-
-class WorkerDied(RuntimeError):
-    """A pool worker exited (e.g. OOM-killed) while jobs were outstanding."""
-
-
-def _call_index(i: int):
-    func, jobs = _POOL_JOBS
-    return func(jobs[i])
+IN_FLIGHT = 8_000  # windows submitted to the pool but not yet consumed (about 240 MB of records)
+IMAGE_KEYS = ("image_id", "stem", "group", "sha256", "size", "project", "program", "tier", "lane",
+              "compiler", "profile")
+COLUMNS = {"encoding_id": "int32", "seed": "int32", "scrambler_level": "int8", "level": "uint8",
+           "randomize": "bool", "image_id": "int32", "language_id": "S64", "template_encoding_id": "int32",
+           "split": "int8", "windows": "int32"}
+_POOL_JOBS = None  # (func, jobs) inherited by forked workers
 
 
-def _get_or_raise(handle, pool, seen_workers: list):
-    """``handle.get()``, raising when a pool worker died (its job would never complete)."""
-    while True:
-        try:
-            return handle.get(timeout=WORKER_POLL_S)
-        except multiprocessing.TimeoutError:
-            pass
-        seen_workers += [p for p in pool._pool if p not in seen_workers]
-        dead = [(p.pid, p.exitcode) for p in seen_workers if p.exitcode not in (None, 0)]
-        if dead:
-            pool.terminate()
-            raise WorkerDied(f"pool worker(s) exited mid-build (pid, exitcode; -9 = SIGKILL, e.g. OOM): {dead}")
+def _call(i: int):
+    return _POOL_JOBS[0](_POOL_JOBS[1][i])
 
 
 def _bounded(pool, jobs: list, workers: int):
-    """Results in job order, submitting ahead only while the windows in flight stay under the
-    bound (always at least 4 jobs per worker), so finished results cannot pile up."""
-    seen_workers, pending, in_flight, nxt = list(pool._pool), deque(), 0, 0
+    """Results in order, submitting ahead while under IN_FLIGHT windows (or 4 jobs per worker);
+    raises when a worker died (e.g. OOM-killed), whose job would never finish."""
+    seen, pending, in_flight, nxt = list(pool._pool), deque(), 0, 0
     while nxt < len(jobs) or pending:
-        while nxt < len(jobs) and (in_flight < IMAP_WINDOWS_IN_FLIGHT or len(pending) < 4 * workers):
-            w = max(1, job_windows(jobs[nxt]))
-            pending.append((pool.apply_async(_call_index, (nxt,)), w))
-            in_flight += w
-            nxt += 1
+        while nxt < len(jobs) and (in_flight < IN_FLIGHT or len(pending) < 4 * workers):
+            pending.append((pool.apply_async(_call, (nxt,)), max(1, sum(map(part_windows, jobs[nxt])))))
+            in_flight, nxt = in_flight + pending[-1][1], nxt + 1
         handle, w = pending.popleft()
         in_flight -= w
-        yield _get_or_raise(handle, pool, seen_workers)
+        while not handle.ready():
+            handle.wait(10.0)
+            seen += [p for p in pool._pool if p not in seen]
+            if dead := [(p.pid, p.exitcode) for p in seen if p.exitcode not in (None, 0)]:
+                pool.terminate()
+                raise RuntimeError(f"pool worker(s) exited mid-build (pid, exitcode): {dead}")
+        yield handle.get()
 
 
-def _imap(func, jobs: list, workers: int, chunksize: int = 1):
-    """(results in order, pool or None). Workers inherit ``jobs`` through the fork and get indices."""
+def _imap(func, jobs: list, workers: int):
+    """(results in order, pool or None)."""
     global _POOL_JOBS
     if workers <= 1:
         return map(func, jobs), None
@@ -72,9 +65,7 @@ def _imap(func, jobs: list, workers: int, chunksize: int = 1):
     gc.collect()
     gc.freeze()  # keep the collector off the inherited pages, so workers do not copy them
     pool = multiprocessing.get_context("fork").Pool(workers)
-    if func is run_job:
-        return _bounded(pool, jobs, workers), pool
-    return pool.imap(_call_index, range(len(jobs)), chunksize=chunksize), pool
+    return (_bounded(pool, jobs, workers) if func is run_job else pool.imap(_call, range(len(jobs)), chunksize=8)), pool
 
 
 def _close(pool) -> None:
@@ -83,226 +74,193 @@ def _close(pool) -> None:
         pool.join()
 
 
-def _tier(img: dict[str, Any]) -> str:
-    return img["tier"] or UNTIERED
+def _bump(d: dict, key, n: int = 1) -> None:
+    d[key] = d.get(key, 0) + n
 
 
-def _capacity_table(units: list[dict[str, Any]]) -> dict[str, Any]:
-    table = {"windows": sum(u["capacity"] for u in units), "eligible_bytes": sum(u["eligible_bytes"] for u in units),
-             "by_tier": {}}
-    for u in units:
-        row = table["by_tier"].setdefault(u["tier"], {"windows": 0, "eligible_bytes": 0, "projects": {}})
-        prow = row["projects"].setdefault(u["project"], {"windows": 0, "eligible_bytes": 0})
-        for r in (row, prow):
-            r["windows"] += u["capacity"]
-            r["eligible_bytes"] += u["eligible_bytes"]
-    return table
-
-
-def budget_plan(planned: dict[str, Any], params: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
-    """Measure each image's capacity once, allocate --target-windows and set each task's ``count``."""
+def build(args) -> None:
     started = time.monotonic()
+    index = corpus_index(args.corpus, args.passes, args.jobs)
+    log(f"corpus: {len(index['images'])} images, {args.passes} passes x {len(CORPUS_LANES)} lanes + identity "
+        f"({index['nolibc_twins_skipped']} nolibc twins out of plain lanes)")
+    planned = plan(index, args)
     tasks = planned["tasks"]
+    disjoint = [encoding_keys(d) for d in args.disjoint_encodings_from]
+    for d in args.heldout_superset_of:
+        theirs = json.loads((Path(d) / "dataset.json").read_text(encoding="utf-8"))["holdout_sets"]
+        for key in ("groups", "projects"):
+            if missing := sorted(set(theirs.get(key, [])) - set(planned["holdout_sets"][key])):
+                raise UsageError(f"--heldout-superset-of {d}: {len(missing)} held-out {key} of it are not held "
+                                 f"out here, first {missing[:5]}")
+    if args.out.exists() and any(args.out.iterdir()):
+        raise UsageError(f"--out {args.out} exists and is not empty")
+    params = {"root": str(args.corpus), "max_chunks": args.max_chunks, "exclude_origin": frozenset(args.exclude_origin),
+              "seen_frac": args.seen_frac, "rng_seed": args.rng_seed}
+
+    # Quotas: capacity measured once per image, then each task's ``count``.
     by_stem = {t["image"]["stem"]: t["image"] for t in reversed(tasks)}
     stems = sorted(by_stem)
-    results, pool = _imap(probe_image, [(by_stem[s], params) for s in stems], args.jobs, chunksize=8)
+    results, pool = _imap(probe_image, [(by_stem[s], params) for s in stems], args.jobs)
     try:
         per_image = dict(zip(stems, results))
     finally:
         _close(pool)
-    log(f"capacity: {len(stems)} images measured once in {time.monotonic() - started:.1f}s "
-        f"({sum(r['capacity'] for r in per_image.values())} windows per pass and lane)")
     units = []
     for t in tasks:
-        r = per_image[t["image"]["stem"]]
-        t["eligible_bytes"], t["capacity"] = r["eligible_bytes"], r["capacity"]
-        units.append({"key": (t["encoding"]["dir"], t["image"]["stem"]), "tier": _tier(t["image"]),
+        t.update(per_image[t["image"]["stem"]])
+        units.append({"key": (t["encoding"]["dir"], t["image"]["stem"]), "tier": t["image"]["tier"] or UNTIERED,
                       "project": t["image"]["project"], "level": f"L{t['encoding']['level']}",
-                      "profile": t["image"]["profile"], **r})
+                      "profile": t["image"]["profile"], "eligible_bytes": t["eligible_bytes"],
+                      "capacity": t["capacity"]})
     budget = allocate(units, args)
+    for t, u in zip(tasks, units):
+        t["count"] = budget["task_quota"][u["key"]]
+    placed = sum(budget["task_quota"].values())
+    if args.plan_only:
+        by_level, by_tier = {}, {}
+        for t, u in zip(tasks, units):
+            _bump(by_level, u["level"], t["count"])
+            _bump(by_tier, u["tier"], t["count"])
+        log(f"plan-only: target {args.target_windows} placed {placed} capacity {sum(u['capacity'] for u in units)} "
+            f"shortfall {budget['shortfall']['total']} by level {dict(sorted(by_level.items()))} "
+            f"by tier {dict(sorted(by_tier.items()))} warnings {budget['warnings'][:3]}")
+        return
+
+    # Fresh encodings: window slot s of the scrambled tasks tries seeds seed_base + s * retries + r.
+    seed_info = planned["splits"]["seeds"]
+    heldout = set(seed_info["heldout"]) | {int(s) for s in seed_info.get("listed", [])}
+    seeds = np.concatenate([np.zeros(0, np.int64)] + [s["all_seeds"] for s in disjoint])
+    dis_seeds = np.unique(seeds[seeds != IDENTITY_SEED])
+    forbidden = np.unique(np.concatenate([np.zeros(0, np.int64)] + [s["all_language_ids"] for s in disjoint]))
+    del disjoint, seeds
+    fp = params["fresh"] = {"seed_base": args.fresh_seed_base, "retries": args.fresh_seed_retries,
+                            "id_base": max(e["encoding_id"] for e in planned["encodings"] if e["identity"]) + 1,
+                            "heldout_seeds": frozenset(heldout), "disjoint_seeds": dis_seeds}
+    slots = 0
     for t in tasks:
-        t["count"] = budget["task_quota"].get((t["encoding"]["dir"], t["image"]["stem"]), 0)
-    budget["capacity"] = _capacity_table(units)
-    budget["quotas"] = {"target_windows": args.target_windows, "placed": sum(budget["task_quota"].values()),
-                        "capacity": budget["capacity"], "tiers": budget["quotas"]}
-    return budget
+        if not t["encoding"]["identity"] and t["count"] > 0:
+            t["fresh_slot"], slots = slots, slots + t["count"]
+    if fp["seed_base"] + slots * fp["retries"] > 2**31 - 1 or fp["id_base"] + slots > 2**31 - 1:
+        raise UsageError(f"--seed-base {fp['seed_base']}: {slots} window slots x {fp['retries']} seeds "
+                         "do not fit the int32 seed and encoding_id fields")
+    lids, used_seeds, rows, identity_windows = {}, set(), [], {}
+    rejected = dict.fromkeys(FRESH_REJECT_REASONS, 0)
 
-
-def _check_superset(planned: dict[str, Any], dirs: list[Path]) -> None:
-    for d in dirs:
-        theirs = json.loads((Path(d) / "dataset.json").read_text(encoding="utf-8"))["holdout_sets"]
-        for key in ("groups", "projects"):
-            missing = sorted(set(theirs.get(key, [])) - set(planned["holdout_sets"][key]))
-            if missing:
-                raise UsageError(f"--heldout-superset-of {d}: {len(missing)} held-out {key} of it are not held "
-                                 f"out here, first {missing[:5]}")
-        log(f"hold-outs include every group ({len(theirs.get('groups', []))}) and project "
-            f"({len(theirs.get('projects', []))}) held out by {d}")
-
-
-def _plan_only_report(planned: dict[str, Any], budget: dict[str, Any], args, started: float) -> None:
-    """Placed windows per level and per tier."""
-    by_level: dict[str, int] = {}
-    by_tier: dict[str, int] = {}
-    for t in planned["tasks"]:
-        _bump(by_level, f"L{t['encoding']['level']}", t["count"])
-        _bump(by_tier, _tier(t["image"]), t["count"])
-    log(f"plan-only: target {args.target_windows} placed {budget['quotas']['placed']} "
-        f"capacity {budget['capacity']['windows']} shortfall {budget['shortfall']['total']} "
-        f"by level {dict(sorted(by_level.items()))} by tier {dict(sorted(by_tier.items()))} "
-        f"warnings {budget['warnings'][:3]}; planned in {time.monotonic() - started:.1f}s")
-
-
-def _bump(d: dict, key: str, n: int = 1) -> None:
-    d[key] = d.get(key, 0) + n
-
-
-class Tally:
-    """Counts, coverage and composition of the written windows."""
-
-    def __init__(self, planned: dict[str, Any]) -> None:
-        self.counts = {s: {"windows": 0, "by_level": {f"L{i}": 0 for i in range(5)}} for s in SPLITS}
-        self.stats = {k: v for k, v in planned["skipped_selection"].items() if v}
-        if planned["skipped_quarantine"]:
-            self.stats["quarantined_group"] = planned["skipped_quarantine"]
-        self.coverage = {"windows_by_level": {f"L{i}": 0 for i in range(5)}, "windows_by_lane": {},
-                         "start_rows_by_length_parcels": {str(n): 0 for n in range(1, 5)},
-                         "randomized_register_counts": {}}
-        self.cells: dict[str, Any] = {}
-        self.by_compiler: dict[str, dict[str, int]] = {}
-        self.by_profile: dict[str, dict[str, int]] = {}
-
-    def add(self, job: tuple, result: dict[str, Any]) -> None:
-        enc, img = job[0]["encoding"], job[0]["image"]
-        level, tier = f"L{enc['level']}", _tier(img)
-        lane = "identity" if enc["identity"] else f"scrambler-l{enc['scrambler_level']}" + ("-r" if enc["randomize"] else "")
-        for split in ("train", "seen"):
-            cell = self.cells.setdefault(split, {}).setdefault(tier, {}).setdefault(img["project"], {}) \
-                .setdefault(level, {"windows": 0, "eligible_bytes": 0, "tasks": 0})
-            cell["eligible_bytes"] += int(result["eligible_bytes"])
-            cell["tasks"] += 1 if len(job) < 3 or job[2][0] == 0 else 0  # a task's first part counts it
-        for split, _ in result["records"]:
-            self.counts[split]["windows"] += 1
-            self.counts[split]["by_level"][level] += 1
-            self.coverage["windows_by_level"][level] += 1
-            self.cells[split][tier][img["project"]][level]["windows"] += 1
-            _bump(self.by_compiler.setdefault(split, {}), img["compiler"])
-            _bump(self.by_profile.setdefault(split, {}), img["profile"])
-            _bump(self.coverage["windows_by_lane"], lane)
-        for n in range(1, 5):
-            self.coverage["start_rows_by_length_parcels"][str(n)] += int(result["lengths"][n])
-        if result.get("register_counts"):
-            self.coverage["randomized_register_counts"].setdefault(enc["dir"], []).extend(result["register_counts"])
-        for k, v in result["stats"].items():
-            _bump(self.stats, k, int(v))
-
-    def finish(self) -> dict[str, Any]:
-        """Sorted register counts, empty levels and per-cell coverage; returns the composition."""
-        cov = self.coverage
-        cov["randomized_register_counts"] = {d: sorted(set(v)) for d, v in cov["randomized_register_counts"].items()}
-        cov["levels_without_windows"] = [k for k, v in cov["windows_by_level"].items() if not v]
-        for tiers in self.cells.values():
-            for projects in tiers.values():
-                for levels in projects.values():
-                    for cell in levels.values():
-                        cell["coverage"] = (round(cell["windows"] * WINDOW_BYTES / cell["eligible_bytes"], 6)
-                                            if cell["eligible_bytes"] else None)
-        return {"cells": _sorted_tree(self.cells), "compiler": _sorted_tree(self.by_compiler),
-                "profile": _sorted_tree(self.by_profile)}
-
-
-def _write_windows(jobs, args, writers, tally: Tally, fresh_state) -> tuple[int, MemoryGuard]:
-    """Run the jobs in the pool and write their records in order; returns the peak worker RSS."""
+    jobs = make_jobs(tasks, params)
+    args.out.mkdir(parents=True, exist_ok=True)
+    writers = {s: ShardWriter(args.out / s, SHARD_SIZE, WINDOW_BYTES, args.max_chunks) for s in SPLITS}
+    counts = {s: {"windows": 0, "by_level": {f"L{i}": 0 for i in range(5)}} for s in SPLITS}
+    stats = {k: v for k, v in planned["skipped_selection"].items() if v}
+    if planned["skipped_quarantine"]:
+        stats["quarantined_group"] = planned["skipped_quarantine"]
+    cov = {"windows_by_level": {f"L{i}": 0 for i in range(5)}, "windows_by_lane": {},
+           "start_rows_by_length_parcels": {str(n): 0 for n in range(1, 5)}, "randomized_register_counts": {}}
+    guard, written = MemoryGuard(args.memory_limit_gb), 0
     results, pool = _imap(run_job, jobs, args.jobs)
-    guard, started, max_rss, written = MemoryGuard(args.memory_limit_gb), time.monotonic(), 0, 0
     try:
-        for n, (job, result) in enumerate(unpack_results(jobs, results), 1):
+        for n, (part, result) in enumerate((p, r) for job, rs in zip(jobs, results) for p, r in zip(job, rs)):
             written += len(result["records"])
             guard.check(pool, f"build at {written} windows")
-            max_rss = max(max_rss, result.pop("max_rss_kib", 0))
-            if n % 500 == 0:
-                elapsed = time.monotonic() - started
-                log(f"build: {n} tasks, {written} windows, {n / elapsed:.1f} tasks/s, {written / elapsed:.1f} "
-                    f"windows/s, peak worker RSS {max_rss / 1024:.0f} MiB; {guard.summary()}")
-            record_fresh_result(fresh_state, job[0], result)
-            tally.add(job, result)
+            if n % 1000 == 999:
+                log(f"build: {n + 1} parts, {written} windows, {time.monotonic() - started:.0f}s, "
+                    f"peak {guard.peak / GIB:.1f} GB")
+            enc, img = part[0]["encoding"], part[0]["image"]
+            if enc["identity"]:
+                _bump(identity_windows, enc["encoding_id"], len(result["records"]))
+            for eid, seed, lid, split_index in result["fresh_rows"]:  # check uniqueness as they arrive
+                where = f"{enc['dir']}/{img['stem']} fresh seed {seed} (encoding_id {eid})"
+                if seed in used_seeds or seed in heldout or is_in(dis_seeds, seed):
+                    raise FreshEncodingError(f"{where}: seed used twice, held out or used by a --disjoint-from dataset")
+                if is_in(forbidden, lid_key(lid)):
+                    raise FreshEncodingError(f"{where}: language_id {lid} is an encoding of a --disjoint-from dataset")
+                if lid in lids or not lid.startswith(LANGUAGE_PREFIX):
+                    raise FreshEncodingError(f"{where}: language_id {lid} used twice or without {LANGUAGE_PREFIX}")
+                lids[lid] = eid
+                used_seeds.add(seed)
+                rows.append((eid, seed, enc["scrambler_level"], enc["level"], enc["randomize"], img["image_id"],
+                             lid[len(LANGUAGE_PREFIX):].encode("ascii"), enc["encoding_id"], split_index, 1))
+            for reason, k in result["fresh_rejected"].items():
+                rejected[reason] += k
+            level = f"L{enc['level']}"
+            lane = "identity" if enc["identity"] else f"scrambler-l{enc['scrambler_level']}{'-r' * enc['randomize']}"
             for split, record in result["records"]:
                 writers[split].add(record)
+                counts[split]["windows"] += 1
+                counts[split]["by_level"][level] += 1
+                cov["windows_by_level"][level] += 1
+                _bump(cov["windows_by_lane"], lane)
+            for k in range(1, 5):
+                cov["start_rows_by_length_parcels"][str(k)] += int(result["lengths"][k])
+            if result["register_counts"]:
+                cov["randomized_register_counts"].setdefault(enc["dir"], []).extend(result["register_counts"])
+            for k, v in result["stats"].items():
+                _bump(stats, k, int(v))
     except BaseException:
         if pool is not None:
             pool.terminate()  # do not wait for the rest of a failed build
         raise
     finally:
         _close(pool)
-    return max_rss, guard
-
-
-def build(args: argparse.Namespace) -> dict[str, Any]:
-    started = time.monotonic()
-    index = corpus_index(args.corpus, args.passes, args.jobs)
-    log(f"corpus: {len(index['images'])} images, {args.passes} passes x {len(CORPUS_LANES)} lanes + identity "
-        f"({index['nolibc_twins_skipped']} nolibc twins out of plain lanes), {time.monotonic() - started:.1f}s")
-    planned = plan(index, args)
-    disjoint_sets = []
-    for d in args.disjoint_encodings_from:
-        disjoint_sets.append(encoding_keys(d))
-        log(f"disjoint encodings from {d}: {len(disjoint_sets[-1]['all_seeds'])} seeds, "
-            f"{len(disjoint_sets[-1]['all_language_ids'])} language_ids")
-    _check_superset(planned, args.heldout_superset_of)
-    if args.out.exists() and any(args.out.iterdir()):
-        raise UsageError(f"--out {args.out} exists and is not empty")
-    params = {"root": str(args.corpus), "window_bytes": WINDOW_BYTES, "align": ALIGN, "max_chunks": args.max_chunks,
-              "min_code_rows": MIN_CODE_ROWS, "exclude_origin": frozenset(args.exclude_origin),
-              "seen_frac": args.seen_frac, "rng_seed": args.rng_seed}
-    budget = budget_plan(planned, params, args)
-    if args.plan_only:
-        _plan_only_report(planned, budget, args, started)
-        return {}
-    fresh_state = fresh_plan(planned, disjoint_sets, params, args)
-    disjoint_sets.clear()  # fresh_plan holds their union
-    assign_fresh_slots(planned["tasks"], fresh_state)
-    jobs = pack_jobs(split_jobs(planned["tasks"], params))
-    args.out.mkdir(parents=True, exist_ok=True)
-    writers = {s: ShardWriter(args.out / s, SHARD_SIZE, WINDOW_BYTES, args.max_chunks) for s in SPLITS}
-    tally = Tally(planned)
-    build_started = time.monotonic()
-    max_rss, guard = _write_windows(jobs, args, writers, tally, fresh_state)
-    shards = {}
-    for split, writer in writers.items():
+    for writer in writers.values():
         writer.flush()
-        shards[split] = writer.shards
-    composition = tally.finish()
-    written = tally.counts["train"]["windows"] + tally.counts["seen"]["windows"]
-    budget["quotas"]["written"] = written
-    if written != budget["quotas"]["placed"]:  # capacity was measured with the same rng: never expected
-        budget["warnings"].append(f"wrote {written} train+seen windows, planned {budget['quotas']['placed']}")
-    document = dataset_document(args, index, planned, tally.counts, dict(sorted(tally.stats.items())),
-                                tally.coverage, shards, budget, composition)
-    finish_fresh(fresh_state, document, planned, args)
-    (args.out / "dataset.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    seconds = time.monotonic() - build_started
-    log(f"wrote {written} train+seen windows in {seconds:.1f}s, peak worker RSS {max_rss / 1024:.0f} MiB")
-    log_composition(document, time.monotonic() - started)
+    cov["randomized_register_counts"] = {d: sorted(set(v)) for d, v in cov["randomized_register_counts"].items()}
+    cov["levels_without_windows"] = [k for k, v in cov["windows_by_level"].items() if not v]
+    if written != placed:  # capacity was measured with the same rng: never expected
+        budget["warnings"].append(f"wrote {written} train+seen windows, planned {placed}")
+
+    for e in planned["encodings"]:
+        if e["identity"] and identity_windows.get(e["encoding_id"]):
+            rows.append((e["encoding_id"], IDENTITY_SEED, -1, e["level"], False, -1, b"", e["encoding_id"], -1,
+                         identity_windows[e["encoding_id"]]))
+    rows.sort(key=lambda r: r[0])
+    if len({r[0] for r in rows}) != len(rows):
+        raise FreshEncodingError("an encoding_id was assigned twice")
+    arrays = {name: np.asarray([r[i] for r in rows], dtype=dtype) for i, (name, dtype) in enumerate(COLUMNS.items())}
+    write_npz(args.out / ENCODINGS_FILE, arrays)
+    ref = {"file": ENCODINGS_FILE, "sha256": hashlib.sha256((args.out / ENCODINGS_FILE).read_bytes()).hexdigest()}
+    scrambled = int((arrays["seed"] >= 0).sum())
+    a = args
+    doc = {
+        "format": DATASET_FORMAT, "stage": a.stage,
+        "parameters": {
+            "window_bytes": WINDOW_BYTES, "align": ALIGN, "max_chunks": a.max_chunks, "min_code_rows": MIN_CODE_ROWS,
+            "exclude_origin": sorted(set(a.exclude_origin)), "heldout_seeds": a.heldout_seeds,
+            "heldout_projects": a.heldout_projects, "heldout_programs": a.heldout_programs,
+            "heldout_programs_tiers": a.heldout_programs_tier_list, "seen_frac": a.seen_frac,
+            "split_seed": a.split_seed, "shard_size": SHARD_SIZE, "rng_seed": a.rng_seed,
+            "target_windows": a.target_windows, "tier_weights": a.tier_weight_map, "project_cap": a.project_cap,
+            "level_weights": a.level_weight_map, "disjoint_encodings_from": [str(d) for d in a.disjoint_encodings_from],
+            "heldout_superset_of": [str(d) for d in a.heldout_superset_of], "corpus": str(a.corpus),
+            "passes": a.passes, "share_identity": a.share_identity, "fresh_encodings": True,
+            "fresh_seed_base": a.fresh_seed_base, "fresh_seed_retries": a.fresh_seed_retries},
+        "source": {"index_format": index["format"], "corpus_sha256": index["corpus_sha256"]},
+        "record_format": {name: {"dtype": np.dtype(dtype).name, "shape": list(shape)}
+                          for name, (dtype, shape) in RECORD_FIELDS(WINDOW_BYTES, a.max_chunks).items()},
+        "labels": {"field_type": {str(i): name for i, name in enumerate(FIELD_TYPE_NAMES)},
+                   "instr_class": list(CLASS_NAMES), "level": {str(i): f"L{i}" for i in range(5)}},
+        "images": [{k: img[k] for k in IMAGE_KEYS} for img in planned["images"]],
+        "template_encodings": [{k: v for k, v in e.items() if k != "images"} | {"image_count": len(e["images"])}
+                               for e in planned["encodings"]],
+        "splits": planned["splits"], "holdout_sets": planned["holdout_sets"],
+        "holdout_fingerprint": planned["holdout_fingerprint"],
+        "identity_lane_sharing": {"share_identity": a.share_identity,
+                                  "in_train_side": any(t["encoding"]["identity"] for t in tasks)},
+        "counts": counts, "shards": {s: w.shards for s, w in writers.items()}, "skipped": dict(sorted(stats.items())),
+        "dedup": planned["dedup"], "ladder_coverage": {"observed": cov}, "weights": budget["weights"],
+        "shortfall": budget["shortfall"], "warnings": budget["warnings"],
+        "encodings": {**ref, "rows": len(rows), "sorted_by": "encoding_id", "language_id_prefix": LANGUAGE_PREFIX,
+                      "splits_order": list(SPLITS), "columns": {k: {"dtype": v} for k, v in COLUMNS.items()}},
+        "train_side": {
+            "seeds": {**ref, "column": "seed", "rows": "all", "count": int(len(np.unique(arrays["seed"])))},
+            "language_ids": {**ref, "column": "language_id", "rows": "all with a non-empty language_id",
+                             "prefix": LANGUAGE_PREFIX, "count": scrambled}},
+        "fresh_encodings": {"seed_base": fp["seed_base"], "retries_per_slot": fp["retries"],
+                            "encoding_id_base": fp["id_base"], "slots": slots, "windows": scrambled,
+                            "rejected_seeds": rejected, "forbidden": {
+                                "disjoint_from_language_ids": len(forbidden), "index_language_ids": 0,
+                                "heldout_seeds": len(heldout), "disjoint_from_seeds": len(dis_seeds)}}}
+    (args.out / "dataset.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     guard.check(None, "end of build", force=True)
-    log(guard.summary())
-    return document
-
-
-def _sorted_tree(tree: Any) -> Any:
-    return {k: _sorted_tree(tree[k]) for k in sorted(tree)} if isinstance(tree, dict) else tree
-
-
-def log_composition(document: dict[str, Any], seconds: float) -> None:
-    """Windows per split, tier and project; budget summary, level shares and warnings."""
-    lines = []
-    for split, tiers in document["composition"].items():
-        for tier, projects in tiers.items():
-            for project, levels in projects.items():
-                lines.append(f"{split:<6} {tier:<12} {project:<22} {sum(c['windows'] for c in levels.values()):>9}")
-    q = document["quotas"]
-    lines.append(f"target {q['target_windows']}  placed {q['placed']}  written {q['written']}  "
-                 f"capacity {q['capacity']['windows']}  shortfall {document['shortfall']['total']}")
-    for lv, row in document["level_shares"]["overall"]["levels"].items():
-        lines.append(f"level {lv}: requested {row['requested']} achieved {row['achieved']}")
-    lines += [f"warning: {w}" for w in document["warnings"]] + [f"build time {seconds:.1f}s"]
-    log("\n".join(lines))
+    log(f"wrote {written} train+seen windows (placed {placed}, shortfall {budget['shortfall']['total']}) in "
+        f"{time.monotonic() - started:.1f}s, peak {guard.peak / GIB:.1f} GB"
+        + "".join(f"\nwarning: {w}" for w in budget["warnings"]))

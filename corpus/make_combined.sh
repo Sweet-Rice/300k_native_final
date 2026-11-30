@@ -1,12 +1,8 @@
 #!/bin/bash
-# The one corpus script: builds every project in corpus/sources.toml with every profile in
-# corpus/profiles.toml into build_corpus/images (flat: <stem>.bin + <stem>.ranges.json), then checks
-# the built images against corpus/images.sha256, the hashes of the images every dataset was built from.
-#   downloaded archives and extracted sources -> corpus/_sources (downloads/, src/)
-#   build trees and per-image build records  -> build_corpus/_work (build/, results/)
-#   rendered SOURCES.md and images.sha256    -> build_corpus/ (corpus/images.sha256 is never rewritten)
-# Pinned archives are downloaded and checked against their sha256; the base part's archives are not on
-# this machine yet, so a full build downloads them first. A full build takes several hours.
+# Builds every project in corpus/sources.toml x profile in corpus/profiles.toml into $OUT (<stem>.bin +
+# <stem>.ranges.json), then checks the images against corpus/images.sha256 (never rewritten).
+# Archives/sources: corpus/_sources; build trees and records: $WORK; SOURCES.md + images.sha256: dirname $OUT.
+# Pinned archives are downloaded (sha256-checked) if missing; a full build takes several hours.
 # Usage: [JOBS=12] [OUT=dir] [WORK=dir] corpus/make_combined.sh [build_corpus.py args, e.g. --projects coremark]
 set -uo pipefail
 source "$(dirname "$0")/../env.sh"
@@ -18,8 +14,8 @@ mkdir -p "$OUT" "$WORK"
   --manifest "$C/sources.toml" --profiles-file "$C/profiles.toml" --sources "$C/_sources" \
   --work "$WORK" --out "$OUT" --sources-md "$RENDER/SOURCES.md" --jobs "${JOBS:-12}" "$@"
 rc=$?
-# exit 4: some images failed to build. Some always do (cbench, a few machsuite programs at some
-# options; corpus/README.md); they have no recorded hash, so the check below still decides.
+# exit 4: some images failed (some always do: cbench, some machsuite options; corpus/README.md). They have
+# no recorded hash, so the check below still decides.
 [ $rc -eq 0 ] || [ $rc -eq 4 ] || { echo "make_combined: build_corpus.py exit $rc"; exit $rc; }
 [ $rc -eq 4 ] && echo "make_combined: some images failed to build (see [failed] lines above)"
 n=$(ls "$OUT" | grep -c '\.bin$')

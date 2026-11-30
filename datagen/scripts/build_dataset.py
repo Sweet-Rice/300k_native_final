@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a training dataset from a flat corpus; see the package docstring of datagen.dataset."""
+"""Build a training dataset from a flat corpus (datagen.dataset)."""
 import sys
 
 from datagen.dataset.cli import main
