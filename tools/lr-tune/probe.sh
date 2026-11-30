@@ -5,7 +5,7 @@
 #   Stage A: fresh weights on $AD_DATA/stage-a-fresh, monitor loss on 'seen'.
 #   Stage B: from <repo>/runs/stage-a/encoder.pt on the four Stage B datasets, fixed shares
 #            10/10/10/35/35, eval on $AD_DATA/eval heldout_encodings + heldout_both.
-# Usage: probe.sh A|B NAME MUON_LR STEPS [extra trainer args, e.g. --lr-range-test 0.01 --log-every 10]
+# Usage: probe.sh A|B NAME MUON_LR STEPS [extra trainer args, e.g. --log-every 10]
 source "$(dirname "$0")/../../env.sh"
 STAGE=${1:?stage A or B} NAME=${2:?name} MUON=${3:?Muon peak} STEPS=${4:?steps}; shift 4
 case $STAGE in
