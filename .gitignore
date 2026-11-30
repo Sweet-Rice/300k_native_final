@@ -8,6 +8,7 @@ corpus/_trial/
 # Checkpoints, run outputs and per-step logs
 *.pt
 runs/*/
+!runs/scripts/
 runs/lr-tune-stage-*/*/
 *.jsonl
 # Build artifacts
