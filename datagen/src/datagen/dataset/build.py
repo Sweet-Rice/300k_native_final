@@ -227,7 +227,7 @@ def build(args) -> None:
             "exclude_origin": sorted(set(a.exclude_origin)), "heldout_seeds": a.heldout_seeds,
             "heldout_projects": a.heldout_projects, "heldout_programs": a.heldout_programs,
             "heldout_programs_tiers": a.heldout_programs_tier_list, "seen_frac": a.seen_frac,
-            "split_seed": a.split_seed, "shard_size": SHARD_SIZE, "rng_seed": a.rng_seed,
+            "split_seed": a.split_seed, "emit": a.emit, "shard_size": SHARD_SIZE, "rng_seed": a.rng_seed,
             "target_windows": a.target_windows, "tier_weights": a.tier_weight_map, "project_cap": a.project_cap,
             "level_weights": a.level_weight_map, "disjoint_encodings_from": [str(d) for d in a.disjoint_encodings_from],
             "heldout_superset_of": [str(d) for d in a.heldout_superset_of], "corpus": str(a.corpus),

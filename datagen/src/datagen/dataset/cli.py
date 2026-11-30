@@ -49,7 +49,7 @@ def parse_args(argv) -> argparse.Namespace:
                      ("target-windows", dict(type=int, required=True)), ("seen-frac", dict(type=float, default=0.05)),
                      ("jobs", dict(type=int, default=os.cpu_count() or 1)),
                      ("memory-limit-gb", dict(type=float, default=20.0)),
-                     ("emit", dict(choices=("train,seen",), default="train,seen")), ("stage", {}),
+                     ("emit", dict(choices=("train,seen", "eval"), default="train,seen")), ("stage", {}),
                      ("tier-weights", req), ("level-weights", req),
                      ("seed-base", dict(dest="fresh_seed_base", type=int, required=True)),
                      ("seed-retries", dict(dest="fresh_seed_retries", type=int, default=64)),

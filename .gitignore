@@ -25,3 +25,6 @@ training/runs/
 build_corpus/
 build_datagen/
 corpus/_sources/
+# repro chain state and logs
+repro/state/
+repro/logs/

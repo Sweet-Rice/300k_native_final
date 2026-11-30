@@ -154,7 +154,7 @@ def run_part(part) -> dict[str, Any]:
             "randomize": enc["randomize"], "image_id": img["image_id"], "encoding_id": eid})
         for i, chunk in enumerate(source_chunks):  # window-only: whole-image offsets
             record["offset"][i] = chunk.offset
-        split = "seen" if split_rng.random() < params["seen_frac"] else "train"
+        split = task.get("split") or ("seen" if split_rng.random() < params["seen_frac"] else "train")
         lengths += np.bincount(record["length"], minlength=5)[:5]
         res["records"].append((split, record))
         return split

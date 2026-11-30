@@ -224,7 +224,16 @@ def plan(index: dict[str, Any], args) -> dict[str, Any]:
             img = by_stem[stem]
             if img["group"] in quarantined:
                 n_quarantined += 1
-            elif (not enc["identity"] and enc["seed"] in held_set) or img["group"] in held_groups:
+            elif not enc["identity"] and enc["seed"] in held_set:
+                n_held += 1  # held-out template seeds: in no dataset
+            elif args.emit == "eval":  # eval set: unseen encodings of every program, identity of held-out ones
+                held = img["group"] in held_groups
+                if enc["identity"] and not held:
+                    n_held += 1  # the identity windows of training programs are training data
+                else:
+                    split = ("heldout_programs" if enc["identity"] else "heldout_both") if held else "heldout_encodings"
+                    tasks.append({"encoding": enc, "image": img, "split": split})
+            elif img["group"] in held_groups:
                 n_held += 1  # held-out windows belong to the eval set
             else:
                 tasks.append({"encoding": enc, "image": img})
