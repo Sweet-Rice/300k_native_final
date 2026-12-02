@@ -39,5 +39,6 @@ if [[ $0 == */steps/[0-9][0-9]-*.sh ]]; then
   exec 9>"$STATE/$STEP.lock"; flock 9
   [ -f "$STATE/$STEP.failed" ] && { echo "$STEP failed in another runner"; exit 1; }
   [ -f "$STATE/$STEP.done" ] && { echo "$STEP already done by another runner"; exit 0; }
+  trap 'exit 143' TERM INT HUP  # a stopped step is not done
   trap 'rc=$?; [ $rc -eq 0 ] && touch "$STATE/$STEP.done" || touch "$STATE/$STEP.failed"' EXIT
 fi
