@@ -28,3 +28,5 @@ corpus/_sources/
 # repro chain state and logs
 repro/state/
 repro/logs/
+# The two final models, kept in git (models/README.md)
+!models/*.pt
